@@ -1,4 +1,4 @@
-import { ApiError, apiFetch } from './api.ts';
+import { ApiError, apiFetch, isEndpointUnavailableError } from './api.ts';
 import type {
   AppConfig,
   ProPaymentRequest,
@@ -9,26 +9,6 @@ import type {
 const LS_PRO_SUBS_KEY = 'mourtrading_pro_subscribers_v1';
 const LS_PRO_REQS_KEY = 'mourtrading_pro_requests_v1';
 const LS_EWALLET_CFG_KEY = 'mourtrading_ewallet_cfg_v1';
-
-function isEndpointUnavailableError(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    return (
-      err.status === 404 ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.message.includes('Service endpoint unavailable') ||
-      err.message.includes('API endpoint not found')
-    );
-  }
-  if (err instanceof Error) {
-    return (
-      err.message.includes('Failed to fetch') ||
-      err.message.includes('NetworkError') ||
-      err.message.includes('Service endpoint unavailable')
-    );
-  }
-  return false;
-}
 
 function readLocalJson<T>(key: string, fallback: T): T {
   try {

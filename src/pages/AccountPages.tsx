@@ -17,6 +17,7 @@ import {
 import { useApp } from '../contexts/AppContext.tsx';
 import { formatTimestamp } from '../lib/formatters.ts';
 import { CLERK_DARK_APPEARANCE } from './AuthPages.tsx';
+import { AdminQuickHub } from '../components/AdminQuickHub.tsx';
 import { PWAProfileInstallCard } from '../components/PWAInstallPrompt.tsx';
 
 function ClerkAdminConsoleButton() {
@@ -277,6 +278,10 @@ export function ProfilePage() {
           </div>
 
           <ClerkAdminConsoleButton />
+
+          {isLoaded && isSignedIn && user?.publicMetadata?.role === 'admin' && (
+            <AdminQuickHub initialTab="PRO" />
+          )}
 
           <div className="bg-[#0D131F] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4">
             <div className="space-y-1">

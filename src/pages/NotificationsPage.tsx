@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatTimestamp } from '../lib/formatters.ts';
+
+function prefsKey(uid: string): string {
+  return `mourtrading_notif_prefs_v1:${uid}`;
+}
 
 export function NotificationsPage() {
   const { language, t, navigate, user, notifications, refreshNotifications } = useApp();
@@ -29,7 +33,19 @@ export function NotificationsPage() {
           setSignalNotificationsEnabled(res.preferences.signalNotificationsEnabled ?? true);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        try {
+          const raw = localStorage.getItem(prefsKey(user.uid));
+          if (raw) {
+            const p = JSON.parse(raw) as Record<string, boolean>;
+            if (typeof p.emailAlertsEnabled === 'boolean') setEmailAlertsEnabled(p.emailAlertsEnabled);
+            if (typeof p.priceAlertsEnabled === 'boolean') setPriceAlertsEnabled(p.priceAlertsEnabled);
+            if (typeof p.signalNotificationsEnabled === 'boolean') setSignalNotificationsEnabled(p.signalNotificationsEnabled);
+          }
+        } catch {
+          // ignore
+        }
+      });
   }, [user]);
 
   const markRead = async (id: string) => {
@@ -44,14 +60,29 @@ export function NotificationsPage() {
 
   const savePrefs = async () => {
     setSavedMsg(null);
-    await apiFetch('/api/user/preferences', {
-      method: 'PUT',
-      body: JSON.stringify({
-        emailAlertsEnabled,
-        priceAlertsEnabled,
-        signalNotificationsEnabled,
-      }),
-    });
+    const payload = {
+      emailAlertsEnabled,
+      priceAlertsEnabled,
+      signalNotificationsEnabled,
+    };
+    if (user) {
+      try {
+        localStorage.setItem(prefsKey(user.uid), JSON.stringify(payload));
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      await apiFetch('/api/user/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      if (!isEndpointUnavailableError(err)) {
+        setSavedMsg(err instanceof Error ? err.message : 'Failed to save preferences');
+        return;
+      }
+    }
     setSavedMsg(isAr ? 'تم حفظ تفضيلات الإشعارات.' : 'Notification preferences saved.');
   };
 

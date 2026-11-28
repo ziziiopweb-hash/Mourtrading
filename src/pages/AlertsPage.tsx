@@ -1,10 +1,33 @@
 import React, { useEffect, useState } from 'react';
 import { BellPlus, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import type { PriceAlert } from '../types/trading.ts';
+
+function alertsStorageKey(uid: string): string {
+  return `mourtrading_alerts_v1:${uid}`;
+}
+
+function readLocalAlerts(uid: string): PriceAlert[] {
+  try {
+    const raw = localStorage.getItem(alertsStorageKey(uid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PriceAlert[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalAlerts(uid: string, alerts: PriceAlert[]): void {
+  try {
+    localStorage.setItem(alertsStorageKey(uid), JSON.stringify(alerts.slice(0, 100)));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 export function AlertsPage() {
   const { language, t, navigate, user, tickers, tickerMap, route, readiness } = useApp();
@@ -23,9 +46,48 @@ export function AlertsPage() {
   useEffect(() => {
     if (!user) return;
     apiFetch<{ alerts: PriceAlert[] }>('/api/user/alerts')
-      .then((res) => setAlerts(res.alerts || []))
-      .catch(() => {});
+      .then((res) => {
+        const list = res.alerts || [];
+        setAlerts(list);
+        writeLocalAlerts(user.uid, list);
+      })
+      .catch((err) => {
+        if (isEndpointUnavailableError(err)) {
+          setAlerts(readLocalAlerts(user.uid));
+        }
+      });
   }, [user]);
+
+  // Client-side live trigger evaluation for locally persisted alerts
+  useEffect(() => {
+    if (!user || alerts.length === 0 || tickerMap.size === 0) return;
+    let changed = false;
+    const nowIso = new Date().toISOString();
+    const updated = alerts.map((al) => {
+      if (al.status !== 'ACTIVE') return al;
+      const live = tickerMap.get(al.symbol)?.lastPrice;
+      if (typeof live !== 'number' || !Number.isFinite(live)) return al;
+      let hit = false;
+      if (al.condition === 'ABOVE' || al.condition === 'TP_TARGET') {
+        hit = live >= al.targetPrice;
+      } else if (al.condition === 'BELOW' || al.condition === 'SL_TARGET') {
+        hit = live <= al.targetPrice;
+      } else if (al.condition === 'ENTRY_ZONE') {
+        const lo = Math.min(al.targetPrice, al.targetPriceUpper ?? al.targetPrice);
+        const hi = Math.max(al.targetPrice, al.targetPriceUpper ?? al.targetPrice);
+        hit = live >= lo && live <= hi;
+      }
+      if (hit) {
+        changed = true;
+        return { ...al, status: 'TRIGGERED' as const, triggeredAt: nowIso };
+      }
+      return al;
+    });
+    if (changed) {
+      setAlerts(updated);
+      writeLocalAlerts(user.uid, updated);
+    }
+  }, [user, alerts, tickerMap]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,23 +96,71 @@ export function AlertsPage() {
       return;
     }
     setError(null);
+    const cleanSymbol = symbol.trim().toUpperCase();
+    const numTarget = Number(targetPrice);
+    const numUpper = condition === 'ENTRY_ZONE' && targetPriceUpper ? Number(targetPriceUpper) : undefined;
+    if (!cleanSymbol || !Number.isFinite(numTarget) || numTarget <= 0) {
+      setError(isAr ? 'يرجى إدخال رمز العملة والسعر المستهدف بشكل صحيح.' : 'Please enter a valid pair and target price.');
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await apiFetch<{ alert: PriceAlert }>('/api/user/alerts', {
         method: 'POST',
         body: JSON.stringify({
-          symbol: symbol.trim().toUpperCase(),
+          symbol: cleanSymbol,
           condition,
-          targetPrice: Number(targetPrice),
-          targetPriceUpper: condition === 'ENTRY_ZONE' && targetPriceUpper ? Number(targetPriceUpper) : undefined,
+          targetPrice: numTarget,
+          targetPriceUpper: numUpper,
           emailNotify: false,
         }),
       });
-      setAlerts((prev) => [res.alert, ...prev]);
+      setAlerts((prev) => {
+        const next = [res.alert, ...prev];
+        writeLocalAlerts(user.uid, next);
+        return next;
+      });
       setTargetPrice('');
       setTargetPriceUpper('');
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : 'Failed to create alert');
+      if (isEndpointUnavailableError(err)) {
+        const existing = readLocalAlerts(user.uid);
+        const dup = existing.some(
+          (a) =>
+            a.status === 'ACTIVE' &&
+            a.symbol === cleanSymbol &&
+            a.condition === condition &&
+            a.targetPrice === numTarget,
+        );
+        if (dup) {
+          setError(
+            isAr
+              ? 'يوجد تنبيه نشط مطابق مسجل مسبقاً لهذا السعر.'
+              : 'An identical active alert already exists for this price.',
+          );
+          setLoading(false);
+          return;
+        }
+        const localAlert: PriceAlert = {
+          id: `al_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+          userId: user.uid,
+          symbol: cleanSymbol,
+          condition,
+          targetPrice: numTarget,
+          targetPriceUpper: numUpper,
+          emailNotify: false,
+          status: 'ACTIVE',
+          createdAt: new Date().toISOString(),
+        };
+        const next = [localAlert, ...existing];
+        writeLocalAlerts(user.uid, next);
+        setAlerts(next);
+        setTargetPrice('');
+        setTargetPriceUpper('');
+      } else {
+        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Failed to create alert');
+      }
     } finally {
       setLoading(false);
     }
@@ -59,10 +169,16 @@ export function AlertsPage() {
   const handleDelete = async (id: string) => {
     try {
       await apiFetch(`/api/user/alerts/${id}`, { method: 'DELETE' });
-      setAlerts((prev) => prev.filter((a) => a.id !== id));
-    } catch {
-      // ignore
+    } catch (err) {
+      if (!isEndpointUnavailableError(err)) {
+        return;
+      }
     }
+    setAlerts((prev) => {
+      const next = prev.filter((a) => a.id !== id);
+      if (user) writeLocalAlerts(user.uid, next);
+      return next;
+    });
   };
 
   const livePrice = tickerMap.get(symbol)?.lastPrice;

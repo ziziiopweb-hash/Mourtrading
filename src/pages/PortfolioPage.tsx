@@ -1,10 +1,48 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Briefcase, Info, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatPercent, formatPrice, formatTimestamp, formatUsd } from '../lib/formatters.ts';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import type { PortfolioHolding, PortfolioTransaction } from '../types/trading.ts';
+
+function portfolioKey(uid: string): string {
+  return `mourtrading_portfolio_v1:${uid}`;
+}
+
+function readLocalPortfolio(uid: string): {
+  usdtBalance: number;
+  holdings: PortfolioHolding[];
+  transactions: PortfolioTransaction[];
+} {
+  try {
+    const raw = localStorage.getItem(portfolioKey(uid));
+    if (!raw) return { usdtBalance: 0, holdings: [], transactions: [] };
+    const parsed = JSON.parse(raw) as Partial<{
+      usdtBalance: number;
+      holdings: PortfolioHolding[];
+      transactions: PortfolioTransaction[];
+    }>;
+    return {
+      usdtBalance: Number(parsed.usdtBalance || 0),
+      holdings: Array.isArray(parsed.holdings) ? parsed.holdings : [],
+      transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+    };
+  } catch {
+    return { usdtBalance: 0, holdings: [], transactions: [] };
+  }
+}
+
+function writeLocalPortfolio(
+  uid: string,
+  data: { usdtBalance: number; holdings: PortfolioHolding[]; transactions: PortfolioTransaction[] },
+): void {
+  try {
+    localStorage.setItem(portfolioKey(uid), JSON.stringify(data));
+  } catch {
+    // Ignore storage error
+  }
+}
 
 export function PortfolioPage() {
   const { language, t, navigate, user, tickerMap, tickers, readiness } = useApp();
@@ -32,23 +70,43 @@ export function PortfolioPage() {
       transactions: PortfolioTransaction[];
     }>('/api/user/portfolio')
       .then((res) => {
-        setUsdtBalance(res.portfolio?.usdtBalance ?? 0);
-        setHoldings(res.portfolio?.holdings ?? []);
-        setTransactions(res.transactions ?? []);
+        const nextUsdt = res.portfolio?.usdtBalance ?? 0;
+        const nextHoldings = res.portfolio?.holdings ?? [];
+        const nextTx = res.transactions ?? [];
+        setUsdtBalance(nextUsdt);
+        setHoldings(nextHoldings);
+        setTransactions(nextTx);
+        writeLocalPortfolio(user.uid, {
+          usdtBalance: nextUsdt,
+          holdings: nextHoldings,
+          transactions: nextTx,
+        });
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to load portfolio');
+        if (isEndpointUnavailableError(err)) {
+          const local = readLocalPortfolio(user.uid);
+          setUsdtBalance(local.usdtBalance);
+          setHoldings(local.holdings);
+          setTransactions(local.transactions);
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to load portfolio');
+        }
       })
       .finally(() => setLoading(false));
   }, [user]);
 
-  const persistPortfolio = async (nextUsdt: number, nextHoldings: PortfolioHolding[]) => {
+  const persistPortfolio = async (nextUsdt: number, nextHoldings: PortfolioHolding[], nextTx = transactions) => {
     if (!user) {
       navigate('/login');
       return;
     }
     setSaving(true);
     setError(null);
+    writeLocalPortfolio(user.uid, {
+      usdtBalance: nextUsdt,
+      holdings: nextHoldings,
+      transactions: nextTx,
+    });
     try {
       await apiFetch('/api/user/portfolio', {
         method: 'PUT',
@@ -62,7 +120,9 @@ export function PortfolioPage() {
         }),
       });
     } catch (err) {
-      setError(err instanceof ApiError || err instanceof Error ? err.message : 'Save failed');
+      if (!isEndpointUnavailableError(err)) {
+        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Save failed');
+      }
     } finally {
       setSaving(false);
     }
@@ -128,9 +188,37 @@ export function PortfolioPage() {
           note: noteInput.trim(),
         }),
       });
-      setTransactions((prev) => [txRes.transaction, ...prev]);
-    } catch {
-      // ignore tx log error if portfolio saved
+      setTransactions((prev) => {
+        const nextTx = [txRes.transaction, ...prev];
+        writeLocalPortfolio(user.uid, {
+          usdtBalance,
+          holdings: nextHoldings,
+          transactions: nextTx,
+        });
+        return nextTx;
+      });
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        const localTx: PortfolioTransaction = {
+          id: `tx_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+          userId: user.uid,
+          asset: cleanAsset,
+          side: sideInput,
+          quantity: qty,
+          priceUsdt: price,
+          note: noteInput.trim() || undefined,
+          executedAt: nowIso,
+        };
+        setTransactions((prev) => {
+          const nextTx = [localTx, ...prev];
+          writeLocalPortfolio(user.uid, {
+            usdtBalance,
+            holdings: nextHoldings,
+            transactions: nextTx,
+          });
+          return nextTx;
+        });
+      }
     }
 
     setQtyInput('');

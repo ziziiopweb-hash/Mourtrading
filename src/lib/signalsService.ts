@@ -1,4 +1,4 @@
-import { ApiError, apiFetch } from './api.ts';
+import { apiFetch, isEndpointUnavailableError } from './api.ts';
 import { detectAutoSignalOpportunity, roundSignalPrice } from './autoSignalScanner.ts';
 import { fetchDirectBinanceKlines } from './binancePublic.ts';
 import {
@@ -57,26 +57,6 @@ export interface UpdateSignalPayload {
   stopLoss?: number;
   explanation?: string;
   status?: SignalStatus;
-}
-
-function isEndpointUnavailableError(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    return (
-      err.status === 404 ||
-      err.status === 502 ||
-      err.status === 503 ||
-      err.message.includes('Service endpoint unavailable') ||
-      err.message.includes('API endpoint not found')
-    );
-  }
-  if (err instanceof Error) {
-    return (
-      err.message.includes('Failed to fetch') ||
-      err.message.includes('NetworkError') ||
-      err.message.includes('Service endpoint unavailable')
-    );
-  }
-  return false;
 }
 
 function readLocalJson<T>(key: string, fallback: T): T {

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Crown, ScanLine, Upload } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { AiReportView } from '../components/AiReportView.tsx';
 import type { AiAnalysisReport, Timeframe } from '../types/trading.ts';
 
@@ -73,10 +73,18 @@ export function ChartVisionPage() {
         setConfirmedSymbol(res.report.recognizedChartInfo.pair);
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 429) {
-        setUpgradeRequired(true);
+      if (isEndpointUnavailableError(err)) {
+        setError(
+          isAr
+            ? 'خدمة تحليل الشارت بالرؤية الذكية تتطلب تشغيل الخادم الخلفي.'
+            : 'Chart Vision AI analysis requires the backend API server.',
+        );
+      } else {
+        if (err instanceof ApiError && err.status === 429) {
+          setUpgradeRequired(true);
+        }
+        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Vision analysis failed');
       }
-      setError(err instanceof ApiError || err instanceof Error ? err.message : 'Vision analysis failed');
     } finally {
       setLoading(false);
     }

@@ -1,14 +1,18 @@
 import React, { useEffect, useState } from 'react';
+import { useUser } from '@clerk/react';
 import { Bot, Briefcase, Calculator, CheckCircle2, Signal, Star, TrendingDown, TrendingUp } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { formatPercent, formatPrice } from '../lib/formatters.ts';
+import { AdminQuickHub } from '../components/AdminQuickHub.tsx';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import { fetchAllSignals } from '../lib/signalsService.ts';
 import type { TradingSignal } from '../types/trading.ts';
 
 export function DashboardPage() {
   const { language, t, navigate, user, tickers, watchlist, readiness } = useApp();
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
+  const isAdmin = Boolean(isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin');
   const isAr = language === 'ar';
 
   const [quota, setQuota] = useState<{ used24h: number; limit24h: number; remaining24h: number } | null>(null);
@@ -127,6 +131,9 @@ export function DashboardPage() {
           </button>
         </div>
       </div>
+
+      {/* Admin Only Signals & Pro Requests Quick Hub */}
+      {isAdmin && <AdminQuickHub initialTab="SIGNALS" />}
 
       {/* Watchlist Movers + Active Signals */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

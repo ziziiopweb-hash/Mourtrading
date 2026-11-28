@@ -11,6 +11,31 @@ export class ApiError extends Error {
   }
 }
 
+export function isEndpointUnavailableError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return (
+      err.status === 404 ||
+      err.status === 405 ||
+      err.status === 502 ||
+      err.status === 503 ||
+      err.status === 504 ||
+      err.message.includes('Service endpoint unavailable') ||
+      err.message.includes('API endpoint not found') ||
+      err.message.includes('NOT_FOUND')
+    );
+  }
+  if (err instanceof Error) {
+    return (
+      err.message.includes('Failed to fetch') ||
+      err.message.includes('NetworkError') ||
+      err.message.includes('Load failed') ||
+      err.message.includes('Service endpoint unavailable') ||
+      err.message.includes('NOT_FOUND')
+    );
+  }
+  return false;
+}
+
 let activeIdTokenGetter: (() => Promise<string | null>) | null = null;
 
 export function registerIdTokenGetter(fn: () => Promise<string | null>) {

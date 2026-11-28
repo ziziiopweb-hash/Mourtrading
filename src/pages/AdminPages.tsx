@@ -20,7 +20,7 @@ import {
   SignalsAdminManager,
 } from '../components/SignalsAdminManager.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
-import { apiFetch } from '../lib/api.ts';
+import { apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
   adminActivateProByEmail,
@@ -120,14 +120,34 @@ export function AdminDashboardPage() {
   const pendingRequestsCount = proRequests.filter((r) => r.status === 'PENDING').length;
 
   const handleExport = async () => {
-    const res = await apiFetch<Record<string, unknown>>('/api/admin/export');
-    const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const res = await apiFetch<Record<string, unknown>>('/api/admin/export');
+      const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        const localExport = {
+          exportedAt: new Date().toISOString(),
+          mode: 'local_fallback',
+          proRequests,
+          proSubscribers,
+        };
+        const blob = new Blob([JSON.stringify(localExport, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      } else {
+        setProError(err instanceof Error ? err.message : 'Export failed');
+      }
+    }
   };
 
   return (
@@ -346,12 +366,25 @@ export function AdminUsersPage() {
     uid: string,
     patch: { status?: 'active' | 'suspended'; plan?: 'free' | 'pro'; role?: 'user' | 'admin' },
   ) => {
-    const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${uid}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    setUsers((prev) => prev.map((u) => (u.uid === uid ? res.user : u)));
-    loadProData();
+    setProError(null);
+    try {
+      const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${uid}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setUsers((prev) => prev.map((u) => (u.uid === uid ? res.user : u)));
+      loadProData();
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        setProError(
+          isAr
+            ? 'خدمة الخادم غير متاحة حالياً؛ استخدم نموذج التفعيل بالبريد الإلكتروني أعلاه لتفعيل أو إلغاء Pro فوراً.'
+            : 'Server API unavailable; please use the Email Pro Activation form above.',
+        );
+      } else {
+        setProError(err instanceof Error ? err.message : 'Failed to update user');
+      }
+    }
   };
 
   const handleActivateProByEmail = async (e: React.FormEvent) => {
@@ -872,13 +905,37 @@ export function AdminSettingsPage() {
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/api/admin/announcements', {
-      method: 'POST',
-      body: JSON.stringify({ title: broadcastTitle, message: broadcastMsg }),
-    });
-    setBroadcastTitle('');
-    setBroadcastMsg('');
-    setSavedNotice(isAr ? 'تم إرسال الإشعار لجميع المستخدمين النشطين.' : 'Announcement broadcast to active users.');
+    try {
+      await apiFetch('/api/admin/announcements', {
+        method: 'POST',
+        body: JSON.stringify({ title: broadcastTitle, message: broadcastMsg }),
+      });
+      setBroadcastTitle('');
+      setBroadcastMsg('');
+      setSavedNotice(isAr ? 'تم إرسال الإشعار لجميع المستخدمين النشطين.' : 'Announcement broadcast to active users.');
+    } catch (err) {
+      if (isEndpointUnavailableError(err)) {
+        try {
+          const prevRaw = localStorage.getItem('mourtrading_ewallet_cfg_v1');
+          const prevObj = prevRaw ? JSON.parse(prevRaw) : {};
+          localStorage.setItem(
+            'mourtrading_ewallet_cfg_v1',
+            JSON.stringify({ ...prevObj, announcement: `${broadcastTitle}: ${broadcastMsg}` }),
+          );
+        } catch {
+          // Ignore storage error
+        }
+        setBroadcastTitle('');
+        setBroadcastMsg('');
+        setSavedNotice(
+          isAr
+            ? 'تم حفظ الإشعار في التخزين المحلي بنجاح.'
+            : 'Announcement saved locally.',
+        );
+      } else {
+        setSavedNotice(err instanceof Error ? err.message : 'Broadcast failed');
+      }
+    }
   };
 
   return (

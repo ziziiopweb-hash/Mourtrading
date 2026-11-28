@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Crown, History, Infinity as InfinityIcon, ScanLine } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch } from '../lib/api.ts';
+import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatTimestamp } from '../lib/formatters.ts';
 import { AiReportView } from '../components/AiReportView.tsx';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
@@ -71,7 +71,13 @@ export function MourAiPage() {
       setUpgradeRequired(false);
       setHistory((prev) => [res.report, ...prev.filter((h) => h.id !== res.report.id)]);
     } catch (err) {
-      if (err instanceof ApiError) {
+      if (isEndpointUnavailableError(err)) {
+        setError(
+          isAr
+            ? 'خدمة التحليل الذكي عبر الخادم غير متاحة على الاستضافة الثابتة الحالية.'
+            : 'Server-side AI analysis service is unavailable in static preview mode.',
+        );
+      } else if (err instanceof ApiError) {
         setError(err.message);
         setMissingVars(err.missingVars);
         if (err.status === 429) {
