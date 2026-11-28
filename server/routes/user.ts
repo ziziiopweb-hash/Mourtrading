@@ -262,7 +262,7 @@ router.post('/pro-request', async (req, res) => {
 
   try {
     const resolved = await resolveAuthUser(req).catch(() => null);
-    const accountEmail = resolved?.user?.email || parsed.data.email;
+    const accountEmail = parsed.data.email || resolved?.user?.email || '';
     const request = await submitProPaymentRequest({
       email: accountEmail,
       userId: resolved?.user?.uid,

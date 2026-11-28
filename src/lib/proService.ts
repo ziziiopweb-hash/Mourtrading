@@ -388,6 +388,47 @@ export async function adminDeactivateProByEmail(email: string): Promise<void> {
   writeLocalJson(LS_PRO_SUBS_KEY, next);
 }
 
+export async function adminApproveProRequest(requestId: string): Promise<{
+  request: ProPaymentRequest;
+  subscriber: ProSubscriptionRecord;
+  clerkSynced?: boolean;
+}> {
+  try {
+    return await apiFetch<{
+      request: ProPaymentRequest;
+      subscriber: ProSubscriptionRecord;
+      clerkSynced?: boolean;
+    }>(`/api/admin/pro-requests/${encodeURIComponent(requestId)}/approve`, {
+      method: 'POST',
+    });
+  } catch (err) {
+    if (!isEndpointUnavailableError(err)) {
+      throw err;
+    }
+  }
+
+  const reqs = readLocalJson<ProPaymentRequest[]>(LS_PRO_REQS_KEY, []);
+  const target = reqs.find((r) => r.id === requestId);
+  if (!target) {
+    throw new Error('Payment request not found');
+  }
+  const nowIso = new Date().toISOString();
+  target.status = 'APPROVED';
+  target.reviewedAt = nowIso;
+  writeLocalJson(LS_PRO_REQS_KEY, reqs);
+
+  const act = await adminActivateProByEmail({
+    email: target.email,
+    cycle: target.cycle || 'monthly',
+    note: `Approved request ${target.id} (${target.paymentReference})`,
+  });
+  return {
+    request: target,
+    subscriber: act.subscriber,
+    clerkSynced: act.clerkSynced,
+  };
+}
+
 export async function adminRejectProRequest(requestId: string): Promise<void> {
   try {
     await apiFetch(`/api/admin/pro-requests/${encodeURIComponent(requestId)}/reject`, {

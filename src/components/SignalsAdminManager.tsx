@@ -42,11 +42,13 @@ export function SignalsAdminManager({
   onSignalCreated,
   onAutoScanCompleted,
 }: SignalsAdminManagerProps) {
-  const { isAdmin, language, tickers, tickerMap, user } = useApp();
-  const { user: clerkUser } = useUser();
+  const { language, tickers, tickerMap, user } = useApp();
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
 
-  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const hasAdminMetadata = Boolean(
+    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
   const [activeTab, setActiveTab] = useState<'MANUAL' | 'AUTO'>('MANUAL');
 
   // Manual trade form state
@@ -746,10 +748,12 @@ export function SignalEditModal({
   onClose: () => void;
   onSaved: (updated: SignalWithLive) => void;
 }) {
-  const { isAdmin, language } = useApp();
-  const { user: clerkUser } = useUser();
+  const { language } = useApp();
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
-  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const hasAdminMetadata = Boolean(
+    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
 
   const [symbol, setSymbol] = useState('');
   const [direction, setDirection] = useState<SignalDirection>('LONG');
@@ -1047,10 +1051,12 @@ export function AdminSignalRowActions({
   onUpdated: (sig: SignalWithLive) => void;
   onDeleted: (id: string) => void;
 }) {
-  const { isAdmin, language } = useApp();
-  const { user: clerkUser } = useUser();
+  const { language } = useApp();
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
-  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const hasAdminMetadata = Boolean(
+    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);

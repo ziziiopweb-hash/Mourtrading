@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Bell,
@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Show, UserButton, useUser } from '@clerk/react';
 import { useApp } from '../contexts/AppContext.tsx';
+import { fetchAdminProSubscribers } from '../lib/proService.ts';
 import { MourLogo } from './Logo.tsx';
 import { OfflineIndicator, PWAInstallBanner } from './PWAInstallPrompt.tsx';
 
@@ -42,11 +43,31 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     unreadCount,
     announcement,
   } = useApp();
-  const { user: clerkUser } = useUser();
-  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
+  const hasAdminMetadata = Boolean(
+    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [pendingProCount, setPendingProCount] = useState(0);
   const currentPath = route.split('?')[0];
+
+  useEffect(() => {
+    if (!hasAdminMetadata) {
+      setPendingProCount(0);
+      return;
+    }
+    let active = true;
+    fetchAdminProSubscribers()
+      .then((res) => {
+        if (!active) return;
+        setPendingProCount((res.requests || []).filter((r) => r.status === 'PENDING').length);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [hasAdminMetadata, currentPath]);
 
   interface NavItem {
     path: string;
@@ -84,7 +105,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           ? [
               { path: '/admin/signals', label: t.nav.adminSignals, icon: Signal },
               { path: '/admin/users', label: t.nav.adminUsers, icon: Users },
-              { path: '/admin', label: t.nav.admin, icon: ShieldCheck },
+              { path: '/admin', label: t.nav.admin, icon: ShieldCheck, badge: pendingProCount },
             ]
           : []),
       ],

@@ -53,10 +53,12 @@ type StatusQuickFilter = 'ALL' | 'ACTIVE' | 'TARGETS_HIT' | 'STOP_LOSS_HIT';
 type SourceQuickFilter = 'ALL' | 'MANUAL' | 'AUTO';
 
 export function SignalsPage() {
-  const { isAdmin, isPro, language, t, navigate, tickers, tickerMap } = useApp();
-  const { user: clerkUser } = useUser();
+  const { isPro, language, t, navigate, tickers, tickerMap } = useApp();
+  const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
-  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const hasAdminMetadata = Boolean(
+    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
   const hasProAccess = Boolean(isPro || hasAdminMetadata);
 
   const [signals, setSignals] = useState<SignalWithLive[]>([]);

@@ -2866,6 +2866,39 @@ export async function deactivateProByEmail(
   return row ? mapProSubRow(row) : null;
 }
 
+export async function approveProPaymentRequest(
+  adminUid: string,
+  requestId: string,
+): Promise<{ request: ProPaymentRequest; subscriber: ProSubscriptionRecord } | null> {
+  const row = localStore.data.pro_payment_requests.find((r) => r.id === requestId);
+  if (!row) return null;
+
+  const nowIso = new Date().toISOString();
+  row.status = 'APPROVED';
+  row.reviewed_at = nowIso;
+  row.reviewed_by = adminUid;
+  localStore.save();
+
+  const subscriber = await activateProByEmail(adminUid, {
+    email: row.email,
+    cycle: row.cycle || 'monthly',
+    note: `Approved request ${row.id} · Ref: ${row.payment_reference} (${row.wallet_method})`,
+    clerkUserId: row.user_id || undefined,
+  });
+
+  await recordAdminAuditLog(adminUid, 'APPROVE_PRO_REQUEST', row.email, {
+    requestId,
+    cycle: row.cycle,
+    paymentReference: row.payment_reference,
+    expiresAt: subscriber.expiresAt,
+  });
+
+  return {
+    request: mapProReqRow(row),
+    subscriber,
+  };
+}
+
 export async function rejectProPaymentRequest(
   adminUid: string,
   requestId: string,

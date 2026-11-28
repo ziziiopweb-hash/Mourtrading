@@ -10,6 +10,7 @@ import { binanceMarket } from '../services/binanceMarket.ts';
 import { monitorEngine } from '../services/monitorEngine.ts';
 import {
   activateProByEmail,
+  approveProPaymentRequest,
   broadcastAdminAnnouncement,
   cancelAdminSignal,
   createAdminSignal,
@@ -265,6 +266,30 @@ router.post('/pro-subscribers/deactivate', async (req, res) => {
     res.json({ ok: true, subscriber, clerkSynced });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to deactivate Pro plan' });
+  }
+});
+
+router.post('/pro-requests/:id/approve', async (req, res) => {
+  const reqId = String(req.params.id || '');
+  try {
+    const result = await approveProPaymentRequest(req.authUser!.uid, reqId);
+    if (!result) {
+      res.status(404).json({ error: 'Payment request not found' });
+      return;
+    }
+    const clerkSynced = await syncClerkProMetadataByEmail(result.request.email, {
+      isPro: true,
+      plan: 'pro',
+      cycle: result.subscriber.cycle,
+      expiresAt: result.subscriber.expiresAt,
+    });
+    res.json({
+      request: result.request,
+      subscriber: result.subscriber,
+      clerkSynced,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to approve request' });
   }
 });
 

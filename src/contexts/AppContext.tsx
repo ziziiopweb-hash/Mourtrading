@@ -550,7 +550,9 @@ function ClerkRuntimeBridge({
   const { isLoaded, isSignedIn, userId, getToken, signOut } = useAuth();
   const { isLoaded: clerkUserLoaded, user: clerkUser } = useUser();
   const clerk = useClerk();
-  const isClerkAdmin = Boolean(clerkUser?.publicMetadata?.role === 'admin');
+  const isClerkAdmin = Boolean(
+    isLoaded && clerkUserLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
   const getTokenRef = useRef(getToken);
   getTokenRef.current = getToken;
 

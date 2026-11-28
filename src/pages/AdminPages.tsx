@@ -11,8 +11,9 @@ import {
   Signal,
   Users,
   Wallet,
-  XCircle,
 } from 'lucide-react';
+import { useUser } from '@clerk/react';
+import { ProRequestsAdminPanel } from '../components/ProRequestsAdminPanel.tsx';
 import {
   AdminSignalRowActions,
   SignalEditModal,
@@ -24,7 +25,6 @@ import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
   adminActivateProByEmail,
   adminDeactivateProByEmail,
-  adminRejectProRequest,
   adminRenewProByEmail,
   fetchAdminProSubscribers,
   fetchPlansConfig,
@@ -39,16 +39,30 @@ import type {
 } from '../types/trading.ts';
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
-  const { isAdmin, authLoading, navigate } = useApp();
+  const { language, navigate } = useApp();
+  const { user: clerkUser, isLoaded: clerkLoaded, isSignedIn } = useUser();
+  const hasAdminRole = Boolean(
+    clerkLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+  );
 
   useEffect(() => {
-    if (!authLoading && !isAdmin) {
+    if (clerkLoaded && !hasAdminRole) {
       navigate('/');
     }
-  }, [authLoading, isAdmin, navigate]);
+  }, [clerkLoaded, hasAdminRole, navigate]);
 
-  if (authLoading || !isAdmin) {
+  if (!clerkLoaded) {
     return null;
+  }
+
+  if (!hasAdminRole) {
+    return (
+      <div className="max-w-md mx-auto my-12 bg-[#0D131F] border border-[#EF4444]/35 rounded-2xl p-6 text-center space-y-3">
+        <div className="text-base font-bold text-[#FCA5A5]">
+          {language === 'ar' ? 'غير مصرح لك بالوصول' : 'Unauthorized Access'}
+        </div>
+      </div>
+    );
   }
 
   return <>{children}</>;
@@ -77,13 +91,33 @@ export function AdminDashboardPage() {
     recentAuthFailures: Array<{ emailHash?: string; reason?: string; ip?: string; createdAt?: string }>;
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<Array<{ id: string; adminUid: string; action: string; targetId: string; createdAt: string }>>([]);
+  const [activeTab, setActiveTab] = useState<'requests' | 'overview'>('requests');
+  const [proRequests, setProRequests] = useState<ProPaymentRequest[]>([]);
+  const [proSubscribers, setProSubscribers] = useState<ProSubscriptionRecord[]>([]);
+  const [proLoading, setProLoading] = useState(false);
+  const [proNotice, setProNotice] = useState<string | null>(null);
+  const [proError, setProError] = useState<string | null>(null);
+
+  const loadProOverview = () => {
+    setProLoading(true);
+    fetchAdminProSubscribers()
+      .then((res) => {
+        setProRequests(res.requests);
+        setProSubscribers(res.subscribers);
+      })
+      .catch(() => {})
+      .finally(() => setProLoading(false));
+  };
 
   useEffect(() => {
     apiFetch<NonNullable<typeof data>>('/api/admin/overview').then(setData).catch(() => {});
     apiFetch<{ logs: typeof auditLogs }>('/api/admin/audit-logs')
       .then((res) => setAuditLogs(res.logs || []))
       .catch(() => {});
+    loadProOverview();
   }, []);
+
+  const pendingRequestsCount = proRequests.filter((r) => r.status === 'PENDING').length;
 
   const handleExport = async () => {
     const res = await apiFetch<Record<string, unknown>>('/api/admin/export');
@@ -130,58 +164,141 @@ export function AdminDashboardPage() {
           </div>
         </div>
 
-        {data && (
-          <>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono-num">
-              {[
-                { label: isAr ? 'إجمالي الحسابات' : 'Total Accounts', val: data.stats.totalUsers },
-                { label: isAr ? 'المستخدمون النشطون' : 'Active Users', val: data.stats.activeUsers },
-                { label: isAr ? 'تسجيلات جديدة (7 أيام)' : 'New Users (7d)', val: data.stats.newRegistrations7d },
-                { label: isAr ? 'تحليلات AI (24س / 30ي)' : 'AI Usage (24h / 30d)', val: `${data.stats.aiAnalyses24h} / ${data.stats.aiAnalyses30d}` },
-                { label: isAr ? 'محاولات الدخول الفاشلة' : 'Failed Auth Attempts', val: data.stats.failedAuthAttemptsRecent },
-                { label: isAr ? 'إجمالي الإشارات' : 'Total Signals', val: data.stats.totalSignals },
-                { label: 'Binance WS', val: data.apiHealth.binance.wsConnected ? 'CONNECTED' : 'RECONNECTING' },
-                { label: 'Gemini AI', val: data.apiHealth.geminiConfigured ? 'READY' : 'OFF' },
-              ].map((kpi, i) => (
-                <div key={i} className="bg-[#0D131F] border border-white/10 rounded-xl p-4">
-                  <div className="text-xs text-slate-400">{kpi.label}</div>
-                  <div className="text-xl font-bold text-[#F8FAFC] mt-1">{kpi.val}</div>
-                </div>
-              ))}
-            </div>
+        {/* Owner Dashboard Tabs */}
+        <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('requests')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === 'requests'
+                ? 'bg-[#D4AF37] text-[#070A0F]'
+                : 'bg-[#0D131F] border border-white/12 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Wallet className="w-4 h-4" />
+            <span>{isAr ? 'طلبات اشتراك Pro' : 'Pro Subscription Requests'}</span>
+            <span
+              className={`px-2 py-0.5 rounded-md font-mono-num text-[11px] font-bold ${
+                activeTab === 'requests'
+                  ? 'bg-[#070A0F]/20 text-[#070A0F]'
+                  : pendingRequestsCount > 0
+                    ? 'bg-[#D4AF37] text-[#070A0F]'
+                    : 'bg-white/10 text-slate-300'
+              }`}
+            >
+              {pendingRequestsCount}
+            </span>
+          </button>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
-                <h2 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-[#D4AF37]" />
-                  <span>{isAr ? 'سجل التدقيق الإداري' : 'Administrator Audit Trail'}</span>
-                </h2>
-                <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
-                  {auditLogs.map((log) => (
-                    <div key={log.id} className="py-2 flex justify-between gap-3">
-                      <span className="text-[#E5C158]">{log.action}</span>
-                      <span className="text-slate-400 truncate">{log.targetId}</span>
-                      <span className="text-slate-500">{formatTimestamp(log.createdAt, language)}</span>
-                    </div>
-                  ))}
-                </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('overview')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === 'overview'
+                ? 'bg-[#D4AF37] text-[#070A0F]'
+                : 'bg-[#0D131F] border border-white/12 text-slate-300 hover:text-white'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            <span>{isAr ? 'نظرة عامة وإحصائيات النظام' : 'System Overview & Logs'}</span>
+          </button>
+        </div>
+
+        {activeTab === 'requests' ? (
+          <div className="space-y-4">
+            {proError && (
+              <div className="text-xs text-[#FCA5A5] bg-[#EF4444]/12 border border-[#EF4444]/35 rounded-xl px-3.5 py-2.5">
+                {proError}
+              </div>
+            )}
+            {proNotice && (
+              <div className="text-xs text-[#10B981] bg-[#10B981]/12 border border-[#10B981]/35 rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{proNotice}</span>
+              </div>
+            )}
+
+            <ProRequestsAdminPanel
+              requests={proRequests}
+              busy={proLoading}
+              onRefresh={loadProOverview}
+              onChanged={(msg) => {
+                setProError(null);
+                if (msg) setProNotice(msg);
+                loadProOverview();
+              }}
+              onError={(err) => setProError(err)}
+            />
+
+            <div className="bg-[#0D131F] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="text-slate-300">
+                {isAr
+                  ? `المشتركون النشطون حالياً: ${proSubscribers.filter((s) => s.isPro).length} • هل تريد تفعيل بريد إلكتروني يدوياً مباشرة؟`
+                  : `Active Pro subscribers: ${proSubscribers.filter((s) => s.isPro).length} • Need direct manual email activation?`}
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/admin/users')}
+                className="px-4 py-2 rounded-xl bg-[#D4AF37]/15 border border-[#D4AF37]/40 text-[#E5C158] font-bold cursor-pointer"
+              >
+                {isAr ? 'فتح التفعيل اليدوي بالبريد وقائمة المشتركين' : 'Open Manual Email Activation'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          data && (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono-num">
+                {[
+                  { label: isAr ? 'إجمالي الحسابات' : 'Total Accounts', val: data.stats.totalUsers },
+                  { label: isAr ? 'المستخدمون النشطون' : 'Active Users', val: data.stats.activeUsers },
+                  { label: isAr ? 'تسجيلات جديدة (7 أيام)' : 'New Users (7d)', val: data.stats.newRegistrations7d },
+                  { label: isAr ? 'تحليلات AI (24س / 30ي)' : 'AI Usage (24h / 30d)', val: `${data.stats.aiAnalyses24h} / ${data.stats.aiAnalyses30d}` },
+                  { label: isAr ? 'طلبات Pro قيد المراجعة' : 'Pending Pro Requests', val: pendingRequestsCount },
+                  { label: isAr ? 'إجمالي الإشارات' : 'Total Signals', val: data.stats.totalSignals },
+                  { label: 'Binance WS', val: data.apiHealth.binance.wsConnected ? 'CONNECTED' : 'RECONNECTING' },
+                  { label: 'Gemini AI', val: data.apiHealth.geminiConfigured ? 'READY' : 'OFF' },
+                ].map((kpi, i) => (
+                  <div key={i} className="bg-[#0D131F] border border-white/10 rounded-xl p-4">
+                    <div className="text-xs text-slate-400">{kpi.label}</div>
+                    <div className="text-xl font-bold text-[#F8FAFC] mt-1">{kpi.val}</div>
+                  </div>
+                ))}
               </div>
 
-              <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
-                <h2 className="text-sm font-bold text-[#F8FAFC]">
-                  {isAr ? 'محاولات المصادقة الفاشلة الأخيرة' : 'Recent Failed Auth Attempts'}
-                </h2>
-                <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
-                  {data.recentAuthFailures.map((f, idx) => (
-                    <div key={idx} className="py-2 flex justify-between gap-2">
-                      <span className="text-[#EF4444] truncate">{f.reason}</span>
-                      <span className="text-slate-500 shrink-0">{formatTimestamp(f.createdAt, language)}</span>
-                    </div>
-                  ))}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
+                  <h2 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-[#D4AF37]" />
+                    <span>{isAr ? 'سجل التدقيق الإداري' : 'Administrator Audit Trail'}</span>
+                  </h2>
+                  <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
+                    {auditLogs.map((log) => (
+                      <div key={log.id} className="py-2 flex justify-between gap-3">
+                        <span className="text-[#E5C158]">{log.action}</span>
+                        <span className="text-slate-400 truncate">{log.targetId}</span>
+                        <span className="text-slate-500">{formatTimestamp(log.createdAt, language)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
+                  <h2 className="text-sm font-bold text-[#F8FAFC]">
+                    {isAr ? 'محاولات المصادقة الفاشلة الأخيرة' : 'Recent Failed Auth Attempts'}
+                  </h2>
+                  <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
+                    {data.recentAuthFailures.map((f, idx) => (
+                      <div key={idx} className="py-2 flex justify-between gap-2">
+                        <span className="text-[#EF4444] truncate">{f.reason}</span>
+                        <span className="text-slate-500 shrink-0">{formatTimestamp(f.createdAt, language)}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          </>
+            </>
+          )
         )}
       </div>
     </AdminGuard>
@@ -304,39 +421,6 @@ export function AdminUsersPage() {
       );
     } catch (err) {
       setProError(err instanceof Error ? err.message : 'Failed to deactivate');
-    } finally {
-      setProBusy(false);
-    }
-  };
-
-  const handleApproveRequest = async (req: ProPaymentRequest) => {
-    setProBusy(true);
-    setProError(null);
-    try {
-      await adminActivateProByEmail({
-        email: req.email,
-        cycle: req.cycle,
-        note: `Ref: ${req.paymentReference} (${req.walletMethod})`,
-      });
-      loadProData();
-      loadUsers(q);
-      setProNotice(
-        isAr
-          ? `تمت الموافقة على الطلب وتفعيل Pro للبريد ${req.email}.`
-          : `Request approved and Pro activated for ${req.email}.`,
-      );
-    } catch (err) {
-      setProError(err instanceof Error ? err.message : 'Approval failed');
-    } finally {
-      setProBusy(false);
-    }
-  };
-
-  const handleRejectRequest = async (reqId: string) => {
-    setProBusy(true);
-    try {
-      await adminRejectProRequest(reqId);
-      loadProData();
     } finally {
       setProBusy(false);
     }
@@ -532,71 +616,21 @@ export function AdminUsersPage() {
               </div>
             )}
           </div>
-
-          {/* Pending E-Wallet Payment Requests */}
-          {paymentRequests.length > 0 && (
-            <div className="space-y-2.5 pt-2 border-t border-white/8">
-              <div className="text-xs font-bold text-[#F8FAFC] flex items-center gap-1.5">
-                <Wallet className="w-4 h-4 text-[#D4AF37]" />
-                <span>
-                  {isAr ? 'طلبات الدفع عبر المحفظة الإلكترونية' : 'E-Wallet Payment Requests'} (
-                  {paymentRequests.length})
-                </span>
-              </div>
-              <div className="divide-y divide-white/8 rounded-xl border border-white/10 bg-[#070A0F] text-xs font-mono-num">
-                {paymentRequests.map((req) => (
-                  <div key={req.id} className="p-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="space-y-0.5">
-                      <div className="text-slate-100 font-bold" dir="ltr">
-                        {req.email} · ${req.amountUsd} ({req.cycle})
-                      </div>
-                      <div className="text-slate-400">
-                        {req.walletMethod} · Ref:{' '}
-                        <span className="text-[#E5C158]">{req.paymentReference}</span>
-                        {req.note ? ` · ${req.note}` : ''}
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {req.status === 'PENDING' ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={proBusy}
-                            onClick={() => handleApproveRequest(req)}
-                            className="px-3 py-1.5 rounded-lg bg-[#10B981] text-[#070A0F] font-bold cursor-pointer flex items-center gap-1"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'تفعيل Pro' : 'Approve & Activate'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={proBusy}
-                            onClick={() => handleRejectRequest(req.id)}
-                            className="px-3 py-1.5 rounded-lg bg-[#EF4444]/15 text-[#EF4444] cursor-pointer flex items-center gap-1"
-                          >
-                            <XCircle className="w-3.5 h-3.5" />
-                            <span>{isAr ? 'رفض' : 'Reject'}</span>
-                          </button>
-                        </>
-                      ) : (
-                        <span
-                          className={`px-2.5 py-1 rounded font-semibold ${
-                            req.status === 'APPROVED'
-                              ? 'bg-[#10B981]/15 text-[#10B981]'
-                              : 'bg-[#EF4444]/15 text-[#EF4444]'
-                          }`}
-                        >
-                          {req.status}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
+
+        {/* Pro Subscription Requests Review Panel */}
+        <ProRequestsAdminPanel
+          requests={paymentRequests}
+          busy={proBusy}
+          onRefresh={loadProData}
+          onChanged={(msg) => {
+            setProError(null);
+            if (msg) setProNotice(msg);
+            loadProData();
+            loadUsers(q);
+          }}
+          onError={(err) => setProError(err)}
+        />
 
         {/* Registered Users Directory */}
         <div className="bg-[#0D131F] border border-white/10 rounded-xl overflow-x-auto">

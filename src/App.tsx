@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useUser } from '@clerk/react';
 import { AppProvider, useApp } from './contexts/AppContext.tsx';
 import { LayoutShell } from './components/LayoutShell.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
@@ -135,16 +136,33 @@ function GlobalRuntimeErrorBanner() {
 }
 
 function SilentAdminRoute({ children }: { children: React.ReactNode }) {
-  const { isAdmin, authLoading, navigate } = useApp();
+  const { language, navigate } = useApp();
+  const { isLoaded, isSignedIn, user } = useUser();
+  const isAdmin = Boolean(isLoaded && isSignedIn && user?.publicMetadata?.role === 'admin');
 
   useEffect(() => {
-    if (!authLoading && !isAdmin) {
+    if (isLoaded && !isAdmin) {
       navigate('/');
     }
-  }, [authLoading, isAdmin, navigate]);
+  }, [isLoaded, isAdmin, navigate]);
 
-  if (authLoading || !isAdmin) {
+  if (!isLoaded) {
     return null;
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-md mx-auto my-12 bg-[#0D131F] border border-[#EF4444]/35 rounded-2xl p-6 text-center space-y-3">
+        <div className="text-base font-bold text-[#FCA5A5]">
+          {language === 'ar' ? 'غير مصرح لك بالوصول' : 'Unauthorized Access'}
+        </div>
+        <p className="text-xs text-slate-400">
+          {language === 'ar'
+            ? 'هذه الصفحة مخصصة للمشرفين فقط.'
+            : 'This area is restricted to authorized administrators only.'}
+        </p>
+      </div>
+    );
   }
 
   return <>{children}</>;

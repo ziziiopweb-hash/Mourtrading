@@ -32,7 +32,7 @@ export function PricingPage() {
   const [showCheckout, setShowCheckout] = useState(false);
 
   const [payerEmail, setPayerEmail] = useState('');
-  const [walletMethod, setWalletMethod] = useState('Binance Pay (USDT)');
+  const [walletMethod, setWalletMethod] = useState('Binance Pay');
   const [paymentReference, setPaymentReference] = useState('');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -46,9 +46,6 @@ export function PricingPage() {
     fetchPlansConfig()
       .then((cfg) => {
         setConfig(cfg);
-        if (cfg.eWalletName) {
-          setWalletMethod(cfg.eWalletName);
-        }
       })
       .catch(() => {});
   }, []);
@@ -121,8 +118,8 @@ export function PricingPage() {
       setNote('');
       setSubmitSuccess(
         isAr
-          ? `تم استلام طلب تأكيد الدفع بنجاح (المرجع: ${created.paymentReference}). سيتم تفعيل خطة Pro لمدة ${durationLabelAr} على بريدك الإلكتروني (${created.email}) فور مراجعة التحويل.`
-          : `Payment confirmation received (Ref: ${created.paymentReference}). Pro (${durationLabelEn}) will be activated on ${created.email} right after verification.`,
+          ? `تم إرسال طلبك بنجاح (المرجع: ${created.paymentReference}) وهو قيد مراجعة المالك لتفعيل خطة Pro لمدة ${durationLabelAr} على بريدك الإلكتروني (${created.email}).`
+          : `Your request (Ref: ${created.paymentReference}) was submitted successfully and is pending owner review to activate Pro (${durationLabelEn}) on ${created.email}.`,
       );
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Failed to submit payment reference');
@@ -410,7 +407,7 @@ export function PricingPage() {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-slate-300 mb-1">
                   {isAr
@@ -426,6 +423,22 @@ export function PricingPage() {
                   placeholder="trader@example.com"
                   className="w-full min-h-[42px] px-3 rounded-xl bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
                 />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300 mb-1">
+                  {isAr ? 'طريقة التحويل المستخدمة *' : 'Transfer Method *'}
+                </label>
+                <select
+                  value={walletMethod}
+                  onChange={(e) => setWalletMethod(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
+                >
+                  <option value="Binance Pay">Binance Pay ({priceDisplay} USDT)</option>
+                  <option value="USDT BEP-20 (BNB Smart Chain)">
+                    USDT - BNB Smart Chain (BEP-20) ({priceDisplay} USDT)
+                  </option>
+                </select>
               </div>
 
               <div>
@@ -499,12 +512,15 @@ export function PricingPage() {
               </div>
               <div className="divide-y divide-white/8 text-xs font-mono-num">
                 {myRequests.map((req) => (
-                  <div key={req.id} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div key={req.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-slate-200">{req.walletMethod}</span>
                     <span className="text-slate-400" dir="ltr">
                       {req.paymentReference}
                     </span>
-                    <span className="text-[#E5C158]">${req.amountUsd}</span>
+                    <span className="text-[#E5C158]">{req.amountUsd} USDT</span>
+                    <span className="text-slate-500 text-[11px]">
+                      {formatTimestamp(req.createdAt, language)}
+                    </span>
                     <span
                       className={`px-2 py-0.5 rounded font-semibold ${
                         req.status === 'APPROVED'
@@ -516,7 +532,7 @@ export function PricingPage() {
                     >
                       {req.status === 'APPROVED'
                         ? isAr
-                          ? 'تم التفعيل'
+                          ? 'مقبول ومفعّل'
                           : 'APPROVED'
                         : req.status === 'REJECTED'
                           ? isAr

@@ -20,11 +20,11 @@ import { CLERK_DARK_APPEARANCE } from './AuthPages.tsx';
 import { PWAProfileInstallCard } from '../components/PWAInstallPrompt.tsx';
 
 function ClerkAdminConsoleButton() {
-  const { user, isLoaded } = useUser();
+  const { user, isLoaded, isSignedIn } = useUser();
   const { language, navigate } = useApp();
   const isAr = language === 'ar';
 
-  if (!isLoaded || user?.publicMetadata?.role !== 'admin') {
+  if (!isLoaded || !isSignedIn || user?.publicMetadata?.role !== 'admin') {
     return null;
   }
 
@@ -233,7 +233,7 @@ export function ProfilePage() {
                       : 'Unlocked: Unlimited AI analyses, Support/Resistance & Risk/Reward details, all Pro Signals, and TP/SL sound alerts.'}
                   </p>
                   <div className="text-[11px] font-mono-num text-[#E5C158]">
-                    {appUser?.role === 'admin'
+                    {isSignedIn && user?.publicMetadata?.role === 'admin'
                       ? isAr
                         ? 'صلاحية المشرف الكاملة (Admin Auto-Pro)'
                         : 'Full Administrator Pro Access'
