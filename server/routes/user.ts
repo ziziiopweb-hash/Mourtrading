@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireAuth } from '../middleware/auth.ts';
+import { requireAuth, resolveAuthUser } from '../middleware/auth.ts';
 import {
   addUserTransaction,
   createUserAlert,
@@ -10,10 +10,12 @@ import {
   getUserNotifications,
   getUserPortfolio,
   getUserPreferences,
+  getUserProStatus,
   getUserWatchlist,
   markAllUserNotificationsRead,
   markUserNotificationRead,
   replaceUserWatchlist,
+  submitProPaymentRequest,
   upsertUserPortfolio,
   upsertUserPreferences,
 } from '../services/dataStore.ts';
@@ -230,6 +232,49 @@ router.get('/plans', async (_req, res) => {
     res.json({ config });
   } catch {
     res.json({ config: null });
+  }
+});
+
+router.get('/pro-status', requireAuth, async (req, res) => {
+  try {
+    const status = await getUserProStatus(req.authUser!.email, req.authUser!.uid);
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Pro status' });
+  }
+});
+
+const proRequestSchema = z.object({
+  email: z.string().trim().email().max(180).transform((s) => s.toLowerCase()),
+  cycle: z.enum(['monthly', 'annual']).optional().default('monthly'),
+  walletMethod: z.string().trim().min(2).max(120),
+  paymentReference: z.string().trim().min(3).max(180),
+  payerEmail: z.string().trim().email().max(180).optional(),
+  note: z.string().trim().max(400).optional(),
+});
+
+router.post('/pro-request', async (req, res) => {
+  const parsed = proRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Pro payment request' });
+    return;
+  }
+
+  try {
+    const resolved = await resolveAuthUser(req).catch(() => null);
+    const accountEmail = resolved?.user?.email || parsed.data.email;
+    const request = await submitProPaymentRequest({
+      email: accountEmail,
+      userId: resolved?.user?.uid,
+      cycle: parsed.data.cycle,
+      walletMethod: parsed.data.walletMethod,
+      paymentReference: parsed.data.paymentReference,
+      payerEmail: parsed.data.payerEmail || parsed.data.email,
+      note: parsed.data.note,
+    });
+    res.status(201).json({ request });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit Pro request' });
   }
 });
 

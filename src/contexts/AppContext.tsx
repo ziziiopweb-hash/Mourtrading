@@ -6,11 +6,16 @@ import {
   fetchDirectBinanceTickers,
   formatMarketFeedError,
 } from '../lib/binancePublic.ts';
+import {
+  checkLocalProByEmail,
+  resolveProFromClerkMetadata,
+} from '../lib/proService.ts';
 import { getT } from '../i18n/translations.ts';
 import type {
   AppNotification,
   Language,
   MarketTicker,
+  ProPlanCycle,
   ServiceReadiness,
   UserProfile,
 } from '../types/trading.ts';
@@ -26,6 +31,7 @@ interface AppContextValue {
   navigate: (path: string) => void;
   user: UserProfile | null;
   isAdmin: boolean;
+  isPro: boolean;
   authLoading: boolean;
   clerkActive: boolean;
   clerkError: string | null;
@@ -59,6 +65,7 @@ interface ClerkBridgeProps {
   clerkEmail: string | null;
   clerkDisplayName: string | null;
   clerkAdmin: boolean;
+  clerkPublicMetadata: Record<string, unknown> | null;
   clerkError: string | null;
   clerkSignOut: (() => Promise<void>) | null;
   clerkOpenSignIn: (() => void) | null;
@@ -79,6 +86,7 @@ function AppStateCore({
   clerkEmail,
   clerkDisplayName,
   clerkAdmin,
+  clerkPublicMetadata,
   clerkError,
   clerkSignOut,
   clerkOpenSignIn,
@@ -212,13 +220,27 @@ function AppStateCore({
           meRes?.user?.displayName ||
           (fallbackEmail ? fallbackEmail.split('@')[0] : 'Trader');
 
+        const clerkMetaPro = resolveProFromClerkMetadata(clerkPublicMetadata);
+        const localEmailPro = checkLocalProByEmail(fallbackEmail);
+        const serverIsPro = Boolean(meRes?.user?.isPro || meRes?.user?.plan === 'pro');
+        const effectiveIsPro = Boolean(
+          clerkAdmin || serverIsPro || clerkMetaPro.isPro || localEmailPro.isPro,
+        );
+        const effectiveCycle: ProPlanCycle | undefined =
+          meRes?.user?.proCycle || clerkMetaPro.cycle || localEmailPro.cycle;
+        const effectiveExpiresAt =
+          meRes?.user?.proExpiresAt ?? clerkMetaPro.expiresAt ?? localEmailPro.expiresAt ?? null;
+
         setUser({
           uid: meRes?.user?.uid || clerkUserId,
           clerkUserId,
           email: fallbackEmail,
           displayName: resolvedName,
           role: clerkAdmin ? 'admin' : 'user',
-          plan: meRes?.user?.plan || 'free',
+          plan: effectiveIsPro ? 'pro' : 'free',
+          isPro: effectiveIsPro,
+          proCycle: effectiveCycle,
+          proExpiresAt: effectiveExpiresAt,
           status: meRes?.user?.status || 'active',
           createdAt: meRes?.user?.createdAt || now,
           updatedAt: now,
@@ -250,12 +272,21 @@ function AppStateCore({
     } finally {
       setAuthLoading(false);
     }
-  }, [clerkAdmin, clerkDisplayName, clerkEmail, clerkSignedIn, clerkUserId, navigate, onClerkPublishableKey]);
+  }, [
+    clerkAdmin,
+    clerkDisplayName,
+    clerkEmail,
+    clerkPublicMetadata,
+    clerkSignedIn,
+    clerkUserId,
+    navigate,
+    onClerkPublishableKey,
+  ]);
 
   // Initial health & Clerk session hydration
   useEffect(() => {
     refreshSession();
-  }, [clerkLoaded, clerkSignedIn, clerkUserId, clerkDisplayName, clerkAdmin, refreshSession]);
+  }, [clerkLoaded, clerkSignedIn, clerkUserId, clerkDisplayName, clerkAdmin, clerkPublicMetadata, refreshSession]);
 
   useEffect(() => {
     if (user) {
@@ -478,6 +509,7 @@ function AppStateCore({
         navigate,
         user,
         isAdmin: Boolean(clerkActive && clerkAdmin),
+        isPro: Boolean(user?.isPro || user?.plan === 'pro' || (clerkActive && clerkAdmin)),
         authLoading,
         clerkActive,
         clerkError,
@@ -569,6 +601,7 @@ function ClerkRuntimeBridge({
       clerkEmail={clerkUser?.primaryEmailAddress?.emailAddress || null}
       clerkDisplayName={resolvedDisplayName}
       clerkAdmin={isClerkAdmin}
+      clerkPublicMetadata={(clerkUser?.publicMetadata || null) as Record<string, unknown> | null}
       clerkError={clerkError}
       clerkSignOut={handleSignOut}
       clerkOpenSignIn={handleOpenSignIn}
@@ -643,6 +676,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             clerkEmail={null}
             clerkDisplayName={null}
             clerkAdmin={false}
+            clerkPublicMetadata={null}
             clerkError={errMsg}
             clerkSignOut={null}
             clerkOpenSignIn={null}
@@ -686,6 +720,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clerkEmail={null}
       clerkDisplayName={null}
       clerkAdmin={false}
+      clerkPublicMetadata={null}
       clerkError={keyFormatError}
       clerkSignOut={null}
       clerkOpenSignIn={null}

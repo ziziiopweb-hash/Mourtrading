@@ -9,7 +9,13 @@ export interface SignalEvaluationResult {
 }
 
 export function isSignalMonitoringTerminal(status: SignalStatus): boolean {
-  return status === 'TP3_HIT' || status === 'STOP_LOSS_HIT' || status === 'CANCELLED';
+  return (
+    status === 'TP1_HIT' ||
+    status === 'TP2_HIT' ||
+    status === 'TP3_HIT' ||
+    status === 'STOP_LOSS_HIT' ||
+    status === 'CANCELLED'
+  );
 }
 
 export function isSignalProfitTargetHit(status: SignalStatus): boolean {

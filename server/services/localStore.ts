@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AiAnalysisReport,
+  ProPlanCycle,
   SignalDirection,
   SignalSource,
   SignalStatus,
@@ -100,6 +101,7 @@ export interface LocalSignalRow {
   source: SignalSource;
   trade_type?: SignalTradeType;
   direction?: SignalDirection;
+  access_tier?: 'FREE' | 'PRO';
   timeframe: string;
   status: SignalStatus;
   entry_low: number;
@@ -152,7 +154,40 @@ export interface LocalAppConfigRow {
   free_features: string[];
   pro_features: string[];
   announcement: string;
+  e_wallet_name?: string;
+  e_wallet_address?: string;
+  e_wallet_instructions?: string;
   updated_at: string;
+}
+
+export interface LocalProSubscriptionRow {
+  id: string;
+  email: string;
+  clerk_user_id?: string | null;
+  is_pro: boolean;
+  plan: 'free' | 'pro';
+  cycle: ProPlanCycle;
+  activated_by?: string | null;
+  activated_at: string;
+  expires_at: string | null;
+  note?: string;
+  updated_at: string;
+}
+
+export interface LocalProPaymentRequestRow {
+  id: string;
+  email: string;
+  user_id?: string | null;
+  cycle: 'monthly' | 'annual';
+  amount_usd: number;
+  wallet_method: string;
+  payment_reference: string;
+  payer_email: string;
+  note?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  created_at: string;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
 }
 
 export interface LocalAuditLogRow {
@@ -181,9 +216,12 @@ interface LocalDatabaseSnapshot {
   notifications: LocalNotificationRow[];
   analyses: LocalAnalysisRow[];
   signals: LocalSignalRow[];
+  signal_tiers?: Record<string, 'FREE' | 'PRO'>;
   signal_events: LocalSignalEventRow[];
   app_config: LocalAppConfigRow;
   auto_signals_config: LocalAutoSignalsConfigRow;
+  pro_subscriptions: LocalProSubscriptionRow[];
+  pro_payment_requests: LocalProPaymentRequestRow[];
   admin_audit_logs: LocalAuditLogRow[];
   auth_failure_logs: LocalAuthFailureRow[];
 }
@@ -201,17 +239,21 @@ export function createDefaultAppConfigRow(): LocalAppConfigRow {
     pro_duration_days: 30,
     free_features: [
       '3 AI Analyses / 24h',
+      'Public General Trade Signals',
       'Live Binance Spot Market Data',
-      'Standard Technical Charts & Indicators',
-      'Watchlist & Manual Portfolio Tracking',
+      'Watchlist & Portfolio Tracking',
     ],
     pro_features: [
-      '50 AI Analyses / 24h',
-      'Multi-Timeframe AI & Vision Deep Reports',
-      'Priority Spot Signals & Alerts',
-      'Extended Watchlists & Portfolio Analytics',
+      'Unlimited AI Analyses (24/7)',
+      'Support & Resistance + Risk/Reward AI Details',
+      'All Exclusive Pro Signals + TP/SL Sound Alerts',
+      'Chart Vision Deep Reports & Priority Updates',
     ],
     announcement: '',
+    e_wallet_name: 'Binance Pay / USDT (TRC20) / المحفظة الإلكترونية',
+    e_wallet_address: '',
+    e_wallet_instructions:
+      'حوّل قيمة الخطة عبر المحفظة الإلكترونية وأدخل رقم العملية والبريد الإلكتروني المسجل ليقوم المشرف بتفعيل باقة Pro مباشرة.',
     updated_at: new Date().toISOString(),
   };
 }
@@ -243,6 +285,8 @@ function createEmptySnapshot(): LocalDatabaseSnapshot {
     signal_events: [],
     app_config: createDefaultAppConfigRow(),
     auto_signals_config: createDefaultAutoSignalsConfigRow(),
+    pro_subscriptions: [],
+    pro_payment_requests: [],
     admin_audit_logs: [],
     auth_failure_logs: [],
   };
@@ -274,11 +318,16 @@ class LocalStore {
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : base.notifications,
           analyses: Array.isArray(parsed.analyses) ? parsed.analyses : base.analyses,
           signals: Array.isArray(parsed.signals) ? parsed.signals : base.signals,
+          signal_tiers: parsed.signal_tiers && typeof parsed.signal_tiers === 'object' ? parsed.signal_tiers : {},
           signal_events: Array.isArray(parsed.signal_events) ? parsed.signal_events : base.signal_events,
-          app_config: parsed.app_config?.id === 'global' ? parsed.app_config : base.app_config,
+          app_config: parsed.app_config?.id === 'global' ? { ...base.app_config, ...parsed.app_config } : base.app_config,
           auto_signals_config: parsed.auto_signals_config
             ? { ...base.auto_signals_config, ...parsed.auto_signals_config }
             : base.auto_signals_config,
+          pro_subscriptions: Array.isArray(parsed.pro_subscriptions) ? parsed.pro_subscriptions : base.pro_subscriptions,
+          pro_payment_requests: Array.isArray(parsed.pro_payment_requests)
+            ? parsed.pro_payment_requests
+            : base.pro_payment_requests,
           admin_audit_logs: Array.isArray(parsed.admin_audit_logs) ? parsed.admin_audit_logs : base.admin_audit_logs,
           auth_failure_logs: Array.isArray(parsed.auth_failure_logs) ? parsed.auth_failure_logs : base.auth_failure_logs,
         };

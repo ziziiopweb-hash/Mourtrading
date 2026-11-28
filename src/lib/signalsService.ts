@@ -10,6 +10,7 @@ import { supabase } from './supabase.ts';
 import type {
   AutoSignalsConfig,
   MarketTicker,
+  SignalAccessTier,
   SignalDirection,
   SignalEvent,
   SignalSource,
@@ -30,6 +31,7 @@ export interface CreateSignalPayload {
   symbol: string;
   tradeType: SignalTradeType;
   direction: SignalDirection;
+  accessTier?: SignalAccessTier;
   timeframe: Timeframe;
   entryLow: number;
   entryHigh?: number;
@@ -45,6 +47,7 @@ export interface UpdateSignalPayload {
   symbol?: string;
   tradeType?: SignalTradeType;
   direction?: SignalDirection;
+  accessTier?: SignalAccessTier;
   timeframe?: Timeframe;
   entryLow?: number;
   entryHigh?: number;
@@ -205,6 +208,7 @@ function normalizeCreatePayload(input: CreateSignalPayload) {
       (input.explanation || '').trim() ||
       `صفقة ${direction === 'SHORT' ? 'بيع (Short)' : 'شراء فوري (Spot)'} على ${symbol}`,
     source: input.source || ('ADMIN' as const),
+    accessTier: input.accessTier === 'PRO' ? ('PRO' as const) : ('FREE' as const),
   };
 }
 
@@ -215,6 +219,8 @@ function mapSupabasePublicRow(sig: Record<string, unknown>): SignalWithLive {
   const rawSrc = String(sig.source || 'ADMIN').toUpperCase();
   const source: SignalSource = rawSrc === 'AUTO' ? 'AUTO' : rawSrc === 'AI' ? 'AI' : 'ADMIN';
   const direction: SignalDirection = stopLoss > entryHigh ? 'SHORT' : 'LONG';
+  const accessTier: SignalAccessTier =
+    String(sig.access_tier || 'FREE').toUpperCase() === 'PRO' ? 'PRO' : 'FREE';
 
   return {
     id: String(sig.id),
@@ -222,6 +228,7 @@ function mapSupabasePublicRow(sig: Record<string, unknown>): SignalWithLive {
     source,
     tradeType: 'SPOT_BUY',
     direction,
+    accessTier,
     timeframe: (String(sig.timeframe || '4h') as Timeframe),
     status: String(sig.status || 'ACTIVE') as SignalStatus,
     entryLow,
@@ -336,6 +343,7 @@ export async function publishManualSignal(
         symbol: norm.symbol,
         tradeType: norm.tradeType,
         direction: norm.direction,
+        accessTier: norm.accessTier,
         timeframe: norm.timeframe,
         entryLow: norm.entryLow,
         entryHigh: norm.entryHigh,
@@ -362,6 +370,7 @@ export async function publishManualSignal(
     source: norm.source,
     tradeType: norm.tradeType,
     direction: norm.direction,
+    accessTier: norm.accessTier,
     timeframe: norm.timeframe,
     status: 'ACTIVE',
     entryLow: norm.entryLow,
@@ -443,6 +452,7 @@ export async function updateSignalById(
     tp3,
     stopLoss,
     direction,
+    accessTier: patch.accessTier ?? existing.accessTier ?? 'FREE',
     entryReferencePrice: refEntry,
     riskRewardRatio: risk > 0 ? Number((Math.abs(reward) / risk).toFixed(2)) : existing.riskRewardRatio,
     status: nextStatus,
@@ -822,7 +832,7 @@ export async function evaluateActiveSignalsNow(
 
     changedIds.push(sig.id);
     const eventId = `${sig.id}_${evalRes.nextStatus}`;
-    if (!events.some((e) => e.id === eventId)) {
+    if (evalRes.nextStatus !== 'ACTIVE' && !events.some((e) => e.id === eventId)) {
       events.unshift({
         id: eventId,
         signalId: sig.id,

@@ -1,12 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  CheckCircle2,
+  Crown,
   Download,
   Megaphone,
+  RefreshCw,
   Search,
   Settings,
   Signal,
   Users,
+  Wallet,
+  XCircle,
 } from 'lucide-react';
 import {
   AdminSignalRowActions,
@@ -16,8 +21,22 @@ import {
 import { useApp } from '../contexts/AppContext.tsx';
 import { apiFetch } from '../lib/api.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
+import {
+  adminActivateProByEmail,
+  adminDeactivateProByEmail,
+  adminRejectProRequest,
+  adminRenewProByEmail,
+  fetchAdminProSubscribers,
+  fetchPlansConfig,
+} from '../lib/proService.ts';
 import { fetchAllSignals, type SignalWithLive } from '../lib/signalsService.ts';
-import type { AppConfig, UserProfile } from '../types/trading.ts';
+import type {
+  AppConfig,
+  ProPaymentRequest,
+  ProPlanCycle,
+  ProSubscriptionRecord,
+  UserProfile,
+} from '../types/trading.ts';
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
   const { isAdmin, authLoading, navigate } = useApp();
@@ -85,15 +104,15 @@ export function AdminDashboardPage() {
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => navigate('/admin/users')}
-              className="px-3 py-2 rounded-xl bg-[#0D131F] border border-white/12 text-xs text-slate-200 cursor-pointer"
+              className="px-3 py-2 rounded-xl bg-[#10B981]/12 border border-[#10B981]/35 text-xs font-bold text-[#10B981] cursor-pointer"
             >
-              {t.nav.adminUsers}
+              {isAr ? 'تفعيل خطط Pro والمستخدمين' : t.nav.adminUsers}
             </button>
             <button
               onClick={() => navigate('/admin/signals')}
               className="px-3 py-2 rounded-xl bg-[#0D131F] border border-white/12 text-xs text-slate-200 cursor-pointer"
             >
-              {t.nav.adminSignals}
+              {isAr ? 'لوحة تحكم الإشارات' : t.nav.adminSignals}
             </button>
             <button
               onClick={() => navigate('/admin/settings')}
@@ -170,11 +189,21 @@ export function AdminDashboardPage() {
 }
 
 export function AdminUsersPage() {
-  const { language, t, user: currentUser } = useApp();
+  const { language, t, user: currentUser, refreshSession } = useApp();
   const isAr = language === 'ar';
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [q, setQ] = useState('');
+
+  // Email-based Pro Activation state
+  const [proEmail, setProEmail] = useState('');
+  const [proCycle, setProCycle] = useState<ProPlanCycle>('monthly');
+  const [proNote, setProNote] = useState('');
+  const [proBusy, setProBusy] = useState(false);
+  const [proNotice, setProNotice] = useState<string | null>(null);
+  const [proError, setProError] = useState<string | null>(null);
+  const [subscribers, setSubscribers] = useState<ProSubscriptionRecord[]>([]);
+  const [paymentRequests, setPaymentRequests] = useState<ProPaymentRequest[]>([]);
 
   const loadUsers = (queryStr = '') => {
     apiFetch<{ users: UserProfile[] }>(`/api/admin/users?q=${encodeURIComponent(queryStr)}`)
@@ -182,8 +211,18 @@ export function AdminUsersPage() {
       .catch(() => {});
   };
 
+  const loadProData = () => {
+    fetchAdminProSubscribers()
+      .then((res) => {
+        setSubscribers(res.subscribers);
+        setPaymentRequests(res.requests);
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
     loadUsers();
+    loadProData();
   }, []);
 
   const updateUser = async (
@@ -195,6 +234,112 @@ export function AdminUsersPage() {
       body: JSON.stringify(patch),
     });
     setUsers((prev) => prev.map((u) => (u.uid === uid ? res.user : u)));
+    loadProData();
+  };
+
+  const handleActivateProByEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProError(null);
+    setProNotice(null);
+    const cleaned = proEmail.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) {
+      setProError(isAr ? 'يرجى إدخال بريد إلكتروني صحيح.' : 'Please enter a valid email.');
+      return;
+    }
+    setProBusy(true);
+    try {
+      const res = await adminActivateProByEmail({
+        email: cleaned,
+        cycle: proCycle,
+        note: proNote,
+      });
+      setProEmail('');
+      setProNote('');
+      loadProData();
+      loadUsers(q);
+      if (currentUser?.email.toLowerCase() === cleaned) {
+        await refreshSession();
+      }
+      setProNotice(
+        isAr
+          ? `تم تفعيل باقة Pro للبريد ${res.subscriber.email} بنجاح${res.clerkSynced ? ' وتم تحديث بيانات Clerk.' : '.'}`
+          : `Pro activated for ${res.subscriber.email}${res.clerkSynced ? ' and synced with Clerk.' : '.'}`,
+      );
+    } catch (err) {
+      setProError(err instanceof Error ? err.message : 'Failed to activate Pro');
+    } finally {
+      setProBusy(false);
+    }
+  };
+
+  const handleRenew = async (email: string, cycle: ProPlanCycle) => {
+    setProBusy(true);
+    setProError(null);
+    try {
+      await adminRenewProByEmail({ email, cycle });
+      loadProData();
+      loadUsers(q);
+      setProNotice(
+        isAr ? `تم تجديد اشتراك Pro للبريد ${email}.` : `Pro subscription renewed for ${email}.`,
+      );
+    } catch (err) {
+      setProError(err instanceof Error ? err.message : 'Failed to renew');
+    } finally {
+      setProBusy(false);
+    }
+  };
+
+  const handleDeactivate = async (email: string) => {
+    setProBusy(true);
+    setProError(null);
+    try {
+      await adminDeactivateProByEmail(email);
+      loadProData();
+      loadUsers(q);
+      if (currentUser?.email.toLowerCase() === email.toLowerCase()) {
+        await refreshSession();
+      }
+      setProNotice(
+        isAr ? `تم إلغاء تفعيل Pro للبريد ${email}.` : `Pro deactivated for ${email}.`,
+      );
+    } catch (err) {
+      setProError(err instanceof Error ? err.message : 'Failed to deactivate');
+    } finally {
+      setProBusy(false);
+    }
+  };
+
+  const handleApproveRequest = async (req: ProPaymentRequest) => {
+    setProBusy(true);
+    setProError(null);
+    try {
+      await adminActivateProByEmail({
+        email: req.email,
+        cycle: req.cycle,
+        note: `Ref: ${req.paymentReference} (${req.walletMethod})`,
+      });
+      loadProData();
+      loadUsers(q);
+      setProNotice(
+        isAr
+          ? `تمت الموافقة على الطلب وتفعيل Pro للبريد ${req.email}.`
+          : `Request approved and Pro activated for ${req.email}.`,
+      );
+    } catch (err) {
+      setProError(err instanceof Error ? err.message : 'Approval failed');
+    } finally {
+      setProBusy(false);
+    }
+  };
+
+  const handleRejectRequest = async (reqId: string) => {
+    setProBusy(true);
+    try {
+      await adminRejectProRequest(reqId);
+      loadProData();
+    } finally {
+      setProBusy(false);
+    }
   };
 
   return (
@@ -222,6 +367,238 @@ export function AdminUsersPage() {
           </div>
         </div>
 
+        {/* Dedicated Pro Activation Section by Email */}
+        <div className="bg-[#0D131F] border border-[#D4AF37]/35 rounded-2xl p-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
+            <div>
+              <h2 className="text-base font-bold text-[#F8FAFC] flex items-center gap-2">
+                <Crown className="w-5 h-5 text-[#D4AF37]" />
+                <span>{isAr ? 'تفعيل خطط Pro للمستخدمين' : 'Activate Pro Plans for Users'}</span>
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {isAr
+                  ? 'أدخل البريد الإلكتروني للمشترك الذي أتم الدفع عبر المحفظة الإلكترونية واختر المدة لتفعيل Pro فوراً وربطه بحسابه.'
+                  : 'Enter subscriber email and plan duration to activate Pro (isPro: true) immediately and sync with Clerk.'}
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleActivateProByEmail} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'البريد الإلكتروني للمشترك *' : 'Subscriber Email *'}
+              </label>
+              <input
+                type="email"
+                required
+                dir="ltr"
+                value={proEmail}
+                onChange={(e) => setProEmail(e.target.value)}
+                placeholder="subscriber@example.com"
+                className="w-full min-h-[40px] px-3 rounded-xl bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'مدة الخطة' : 'Plan Duration'}
+              </label>
+              <select
+                value={proCycle}
+                onChange={(e) => setProCycle(e.target.value as ProPlanCycle)}
+                className="w-full min-h-[40px] px-3 rounded-xl bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
+              >
+                <option value="monthly">{isAr ? 'شهري (30 يوم)' : 'Monthly (30 days)'}</option>
+                <option value="annual">{isAr ? 'سنوي (365 يوم)' : 'Annual (365 days)'}</option>
+                <option value="lifetime">{isAr ? 'تفعيل دائم' : 'Lifetime'}</option>
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              disabled={proBusy}
+              className="min-h-[40px] px-4 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] disabled:opacity-50 text-[#070A0F] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{isAr ? 'تفعيل Pro' : 'Activate Pro'}</span>
+            </button>
+
+            <div className="sm:col-span-4">
+              <input
+                type="text"
+                value={proNote}
+                onChange={(e) => setProNote(e.target.value)}
+                placeholder={isAr ? 'ملاحظة أو مرجع التحويل (اختياري)...' : 'Optional note or payment ref...'}
+                className="w-full min-h-[38px] px-3 rounded-xl bg-[#070A0F] border border-white/10 text-xs text-[#F8FAFC]"
+              />
+            </div>
+          </form>
+
+          {proError && (
+            <div className="text-xs text-[#FCA5A5] bg-[#EF4444]/12 border border-[#EF4444]/35 rounded-xl px-3 py-2">
+              {proError}
+            </div>
+          )}
+          {proNotice && (
+            <div className="text-xs text-[#10B981] bg-[#10B981]/12 border border-[#10B981]/35 rounded-xl px-3 py-2">
+              {proNotice}
+            </div>
+          )}
+
+          {/* Activated Pro Subscribers List */}
+          <div className="space-y-2.5 pt-2">
+            <div className="text-xs font-bold text-[#F8FAFC] flex items-center justify-between">
+              <span>
+                {isAr ? 'قائمة مشتركي Pro المفعّلين' : 'Activated Pro Subscribers'} ({subscribers.length})
+              </span>
+            </div>
+
+            {subscribers.length === 0 ? (
+              <div className="p-4 rounded-xl bg-[#070A0F] border border-white/8 text-xs text-slate-500 text-center">
+                {isAr ? 'لا يوجد مشتركو Pro مفعّلون بالبريد حتى الآن.' : 'No email-activated Pro subscribers yet.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#070A0F]">
+                <table className="w-full text-xs font-mono-num">
+                  <thead>
+                    <tr className="border-b border-white/10 text-slate-400">
+                      <th className="py-2.5 px-3 text-start">{isAr ? 'البريد الإلكتروني' : 'Email'}</th>
+                      <th className="py-2.5 px-3 text-start">{isAr ? 'الخطة' : 'Cycle'}</th>
+                      <th className="py-2.5 px-3 text-start">{isAr ? 'الحالة' : 'Status'}</th>
+                      <th className="py-2.5 px-3 text-start">{isAr ? 'الانتهاء' : 'Expires'}</th>
+                      <th className="py-2.5 px-3 text-end">{isAr ? 'إجراءات' : 'Actions'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/6">
+                    {subscribers.map((sub) => (
+                      <tr key={sub.id}>
+                        <td className="py-2.5 px-3 text-slate-200" dir="ltr">
+                          {sub.email}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#E5C158] uppercase">{sub.cycle}</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`px-2 py-0.5 rounded font-semibold ${
+                              sub.isPro
+                                ? 'bg-[#10B981]/15 text-[#10B981]'
+                                : 'bg-[#EF4444]/15 text-[#EF4444]'
+                            }`}
+                          >
+                            {sub.isPro ? (isAr ? 'مفعّل' : 'ACTIVE') : isAr ? 'منتهي / متوقف' : 'INACTIVE'}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-400">
+                          {sub.expiresAt
+                            ? formatTimestamp(sub.expiresAt, language)
+                            : isAr
+                              ? 'دائم'
+                              : 'Lifetime'}
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          <div className="inline-flex flex-wrap items-center gap-1.5 justify-end">
+                            <button
+                              type="button"
+                              disabled={proBusy}
+                              onClick={() => handleRenew(sub.email, 'monthly')}
+                              className="px-2.5 py-1 rounded-lg bg-[#D4AF37]/15 text-[#E5C158] hover:bg-[#D4AF37]/25 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              <span>{isAr ? 'تجديد شهري' : 'Renew 30d'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={proBusy}
+                              onClick={() => handleRenew(sub.email, 'annual')}
+                              className="px-2.5 py-1 rounded-lg bg-[#10B981]/15 text-[#10B981] hover:bg-[#10B981]/25 cursor-pointer"
+                            >
+                              {isAr ? 'تجديد سنوي' : 'Renew 1y'}
+                            </button>
+                            {sub.isPro && (
+                              <button
+                                type="button"
+                                disabled={proBusy}
+                                onClick={() => handleDeactivate(sub.email)}
+                                className="px-2.5 py-1 rounded-lg bg-[#EF4444]/15 text-[#EF4444] hover:bg-[#EF4444]/25 cursor-pointer"
+                              >
+                                {isAr ? 'إلغاء التفعيل' : 'Revoke'}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Pending E-Wallet Payment Requests */}
+          {paymentRequests.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-white/8">
+              <div className="text-xs font-bold text-[#F8FAFC] flex items-center gap-1.5">
+                <Wallet className="w-4 h-4 text-[#D4AF37]" />
+                <span>
+                  {isAr ? 'طلبات الدفع عبر المحفظة الإلكترونية' : 'E-Wallet Payment Requests'} (
+                  {paymentRequests.length})
+                </span>
+              </div>
+              <div className="divide-y divide-white/8 rounded-xl border border-white/10 bg-[#070A0F] text-xs font-mono-num">
+                {paymentRequests.map((req) => (
+                  <div key={req.id} className="p-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-slate-100 font-bold" dir="ltr">
+                        {req.email} · ${req.amountUsd} ({req.cycle})
+                      </div>
+                      <div className="text-slate-400">
+                        {req.walletMethod} · Ref:{' '}
+                        <span className="text-[#E5C158]">{req.paymentReference}</span>
+                        {req.note ? ` · ${req.note}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {req.status === 'PENDING' ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={proBusy}
+                            onClick={() => handleApproveRequest(req)}
+                            className="px-3 py-1.5 rounded-lg bg-[#10B981] text-[#070A0F] font-bold cursor-pointer flex items-center gap-1"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'تفعيل Pro' : 'Approve & Activate'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={proBusy}
+                            onClick={() => handleRejectRequest(req.id)}
+                            className="px-3 py-1.5 rounded-lg bg-[#EF4444]/15 text-[#EF4444] cursor-pointer flex items-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>{isAr ? 'رفض' : 'Reject'}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <span
+                          className={`px-2.5 py-1 rounded font-semibold ${
+                            req.status === 'APPROVED'
+                              ? 'bg-[#10B981]/15 text-[#10B981]'
+                              : 'bg-[#EF4444]/15 text-[#EF4444]'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Registered Users Directory */}
         <div className="bg-[#0D131F] border border-white/10 rounded-xl overflow-x-auto">
           <table className="w-full text-xs font-mono-num">
             <thead>
@@ -374,21 +751,25 @@ export function AdminSettingsPage() {
   const [annualPrice, setAnnualPrice] = useState(50);
   const [durationDays, setDurationDays] = useState(30);
   const [announcement, setAnnouncement] = useState('');
+  const [eWalletName, setEWalletName] = useState('Binance Pay / USDT (TRC20) / المحفظة الإلكترونية');
+  const [eWalletAddress, setEWalletAddress] = useState('');
+  const [eWalletInstructions, setEWalletInstructions] = useState('');
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMsg, setBroadcastMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    apiFetch<{ config: AppConfig | null }>('/api/user/plans')
-      .then((res) => {
-        if (res.config) {
-          setFreeLimit(res.config.freeDailyAiLimit);
-          setProLimit(res.config.proDailyAiLimit);
-          setMonthlyPrice(res.config.proMonthlyPriceUsd);
-          setAnnualPrice(res.config.proAnnualPriceUsd);
-          setDurationDays(res.config.proDurationDays || 30);
-          setAnnouncement(res.config.announcement || '');
-        }
+    fetchPlansConfig()
+      .then((cfg) => {
+        setFreeLimit(cfg.freeDailyAiLimit);
+        setProLimit(cfg.proDailyAiLimit);
+        setMonthlyPrice(cfg.proMonthlyPriceUsd);
+        setAnnualPrice(cfg.proAnnualPriceUsd);
+        setDurationDays(cfg.proDurationDays || 30);
+        setAnnouncement(cfg.announcement || '');
+        setEWalletName(cfg.eWalletName || 'Binance Pay / USDT (TRC20) / المحفظة الإلكترونية');
+        setEWalletAddress(cfg.eWalletAddress || '');
+        setEWalletInstructions(cfg.eWalletInstructions || '');
       })
       .catch(() => {});
   }, []);
@@ -396,31 +777,63 @@ export function AdminSettingsPage() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavedNotice(null);
-    await apiFetch('/api/admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({
-        freeDailyAiLimit: Number(freeLimit),
-        proDailyAiLimit: Number(proLimit),
-        proMonthlyPriceUsd: Number(monthlyPrice),
-        proAnnualPriceUsd: Number(annualPrice),
-        proDurationDays: Number(durationDays),
-        freeFeatures: [
-          `${freeLimit} AI Analyses / 24h`,
-          'Live Binance Spot Market Data',
-          'Standard Technical Charts & Indicators',
-          'Watchlist & Manual Portfolio Tracking',
-        ],
-        proFeatures: [
-          `${proLimit} AI Analyses / 24h`,
-          'Multi-Timeframe AI & Vision Deep Reports',
-          'Priority Spot Signals & Alerts',
-          'Extended Watchlists & Portfolio Analytics',
-        ],
-        announcement,
-      }),
-    });
+    const trimmedName = eWalletName.trim();
+    const trimmedAddress = eWalletAddress.trim();
+    const trimmedInstructions = eWalletInstructions.trim();
+
+    try {
+      localStorage.setItem(
+        'mourtrading_ewallet_cfg_v1',
+        JSON.stringify({
+          eWalletName: trimmedName,
+          eWalletAddress: trimmedAddress,
+          eWalletInstructions: trimmedInstructions,
+        }),
+      );
+    } catch {
+      // Ignore storage error
+    }
+
+    try {
+      await apiFetch('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          freeDailyAiLimit: Number(freeLimit),
+          proDailyAiLimit: Number(proLimit),
+          proMonthlyPriceUsd: Number(monthlyPrice),
+          proAnnualPriceUsd: Number(annualPrice),
+          proDurationDays: Number(durationDays),
+          freeFeatures: [
+            isAr
+              ? `${freeLimit} تحليلات ذكاء اصطناعي يومياً`
+              : `${freeLimit} AI Analyses / 24h`,
+            isAr ? 'الإشارات العامة فقط' : 'Public Signals Only',
+            isAr ? 'بيانات الأسواق الحية (Binance Spot)' : 'Live Binance Spot Market Data',
+            isAr ? 'قائمة المتابعة وتتبع المحفظة' : 'Watchlist & Portfolio Tracking',
+          ],
+          proFeatures: [
+            isAr ? 'تحليلات ذكاء اصطناعي غير محدودة' : 'Unlimited AI Analyses',
+            isAr
+              ? 'جميع إشارات التداول (العامة + Pro) فوراً'
+              : 'All Trading Signals (Public + Pro) Instantly',
+            isAr
+              ? 'مناطق الدعم والمقاومة ونسبة المخاطرة إلى العائد'
+              : 'Support/Resistance Levels & Risk/Reward Ratio',
+            isAr
+              ? 'تنبيهات صوتية عند ضرب TP أو SL'
+              : 'Real-Time Sound Alerts on TP / SL Hits',
+          ],
+          announcement,
+          eWalletName: trimmedName,
+          eWalletAddress: trimmedAddress,
+          eWalletInstructions: trimmedInstructions,
+        }),
+      });
+    } catch {
+      // Fallback already persisted in localStorage when running statically
+    }
     await refreshSession();
-    setSavedNotice(isAr ? 'تم حفظ إعدادات المنصة بنجاح.' : 'Platform settings saved.');
+    setSavedNotice(isAr ? 'تم حفظ إعدادات المنصة والمحفظة الإلكترونية بنجاح.' : 'Platform & E-Wallet settings saved.');
   };
 
   const handleBroadcast = async (e: React.FormEvent) => {
@@ -454,13 +867,12 @@ export function AdminSettingsPage() {
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Pro AI Limit / 24h</label>
-              <input
-                type="number"
-                value={proLimit}
-                onChange={(e) => setProLimit(Number(e.target.value))}
-                className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-sm font-mono-num"
-              />
+              <label className="block text-xs text-slate-400 mb-1">
+                {isAr ? 'حد الذكاء الاصطناعي لـ Pro' : 'Pro AI Access'}
+              </label>
+              <div className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-[#D4AF37]/30 text-xs font-bold text-[#D4AF37] flex items-center">
+                {isAr ? 'غير محدود (Unlimited)' : 'Unlimited'}
+              </div>
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Pro Monthly ($)</label>
@@ -487,6 +899,56 @@ export function AdminSettingsPage() {
                 value={durationDays}
                 onChange={(e) => setDurationDays(Number(e.target.value))}
                 className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-sm font-mono-num"
+              />
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-white/8 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-bold text-[#E5C158]">
+              <Wallet className="w-4 h-4 text-[#D4AF37]" />
+              <span>{isAr ? 'إعدادات المحفظة الإلكترونية لاشتراك Pro' : 'Pro E-Wallet Payment Settings'}</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {isAr ? 'اسم المحفظة / طريقة الاستلام' : 'Receiving Wallet / Method Name'}
+                </label>
+                <input
+                  type="text"
+                  value={eWalletName}
+                  onChange={(e) => setEWalletName(e.target.value)}
+                  placeholder="Binance Pay / USDT TRC20 / محفظة إلكترونية"
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  {isAr ? 'رقم المحفظة / عنوان الاستلام / Pay ID' : 'Receiving Wallet Address / ID'}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={eWalletAddress}
+                  onChange={(e) => setEWalletAddress(e.target.value)}
+                  placeholder="T... or Pay ID or phone/account"
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs font-mono-num text-slate-100"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                {isAr ? 'تعليمات التحويل للمشتركين' : 'Transfer Instructions for Subscribers'}
+              </label>
+              <textarea
+                rows={2}
+                value={eWalletInstructions}
+                onChange={(e) => setEWalletInstructions(e.target.value)}
+                placeholder={
+                  isAr
+                    ? 'اكتب خطوات التحويل عبر المحفظة الإلكترونية وإرسال رقم العملية لتفعيل Pro...'
+                    : 'Enter E-Wallet transfer steps and reference instructions...'
+                }
+                className="w-full p-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-slate-100"
               />
             </div>
           </div>

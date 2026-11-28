@@ -173,12 +173,16 @@ export type SignalTradeType = 'SPOT_BUY' | 'SPOT_SCALP' | 'SPOT_SWING';
 
 export type SignalDirection = 'LONG' | 'SHORT';
 
+export type SignalAccessTier = 'FREE' | 'PRO';
+
 export interface TradingSignal {
   id: string;
   symbol: string;
   source: SignalSource;
   tradeType?: SignalTradeType;
   direction?: SignalDirection;
+  accessTier?: SignalAccessTier;
+  locked?: boolean;
   timeframe: Timeframe;
   status: SignalStatus;
   entryLow: number;
@@ -263,6 +267,38 @@ export interface AppNotification {
   createdAt: string;
 }
 
+export type ProPlanCycle = 'monthly' | 'annual' | 'lifetime';
+
+export interface ProSubscriptionRecord {
+  id: string;
+  email: string;
+  clerkUserId?: string;
+  isPro: boolean;
+  plan: 'free' | 'pro';
+  cycle: ProPlanCycle;
+  activatedBy?: string;
+  activatedAt: string;
+  expiresAt: string | null;
+  note?: string;
+  updatedAt: string;
+}
+
+export interface ProPaymentRequest {
+  id: string;
+  email: string;
+  userId?: string;
+  cycle: 'monthly' | 'annual';
+  amountUsd: number;
+  walletMethod: string;
+  paymentReference: string;
+  payerEmail: string;
+  note?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+}
+
 export interface UserProfile {
   uid: string;
   clerkUserId?: string;
@@ -270,6 +306,9 @@ export interface UserProfile {
   displayName?: string;
   role: 'user' | 'admin';
   plan: 'free' | 'pro';
+  isPro?: boolean;
+  proCycle?: ProPlanCycle;
+  proExpiresAt?: string | null;
   status: 'active' | 'suspended';
   createdAt: string;
   updatedAt: string;
@@ -296,6 +335,9 @@ export interface AppConfig {
   proFeatures: string[];
   freeFeatures: string[];
   announcement: string;
+  eWalletName?: string;
+  eWalletAddress?: string;
+  eWalletInstructions?: string;
   updatedAt: string;
 }
 

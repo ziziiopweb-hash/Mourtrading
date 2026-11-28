@@ -53,11 +53,21 @@ router.get('/me', async (req, res) => {
       resolved.user.clerkUserId,
     );
 
+    const baseUser = profileUser || resolved.user;
+    const mergedIsPro = Boolean(baseUser.isPro || resolved.user.isPro || baseUser.plan === 'pro');
+    const mergedUser = {
+      ...baseUser,
+      plan: mergedIsPro ? ('pro' as const) : ('free' as const),
+      isPro: mergedIsPro,
+      proCycle: baseUser.proCycle || resolved.user.proCycle,
+      proExpiresAt: baseUser.proExpiresAt ?? resolved.user.proExpiresAt ?? null,
+    };
+
     res.json({
       authenticated: true,
       configured: true,
       storageMode,
-      user: profileUser || resolved.user,
+      user: mergedUser,
       preferences,
     });
   } catch (err) {

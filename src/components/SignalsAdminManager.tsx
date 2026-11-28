@@ -3,6 +3,7 @@ import { useUser } from '@clerk/react';
 import {
   Bot,
   CheckCircle2,
+  Crown,
   Edit3,
   PlusCircle,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
 } from '../lib/signalsService.ts';
 import type {
   AutoSignalsConfig,
+  SignalAccessTier,
   SignalDirection,
   SignalStatus,
   SignalTradeType,
@@ -51,6 +53,7 @@ export function SignalsAdminManager({
   const [symbol, setSymbol] = useState('BTCUSDT');
   const [tradeType, setTradeType] = useState<SignalTradeType>('SPOT_BUY');
   const [direction, setDirection] = useState<SignalDirection>('LONG');
+  const [accessTier, setAccessTier] = useState<SignalAccessTier>('FREE');
   const [timeframe, setTimeframe] = useState<Timeframe>('4h');
   const [entryLow, setEntryLow] = useState('');
   const [entryHigh, setEntryHigh] = useState('');
@@ -157,6 +160,7 @@ export function SignalsAdminManager({
           symbol: normalizedSym,
           tradeType,
           direction,
+          accessTier,
           timeframe,
           entryLow: Number(entryLow),
           entryHigh: entryHigh ? Number(entryHigh) : undefined,
@@ -264,7 +268,7 @@ export function SignalsAdminManager({
         <div>
           <h2 className="text-base font-bold text-[#F8FAFC] flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-            <span>{isAr ? 'لوحة إدارة الصفقات (المسؤول)' : 'Admin Signals Control Center'}</span>
+            <span>{isAr ? 'لوحة تحكم الإشارات (المشرف)' : 'Admin Signals Control Panel'}</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             {isAr
@@ -493,21 +497,54 @@ export function SignalsAdminManager({
             </div>
           </div>
 
-          <div>
-            <label className="block text-[11px] text-slate-400 mb-1">
-              {isAr ? 'ملاحظة قصيرة أو شرح فني (اختياري)' : 'Short Note / Technical Rationale (Optional)'}
-            </label>
-            <input
-              type="text"
-              value={explanation}
-              onChange={(e) => setExplanation(e.target.value)}
-              placeholder={
-                isAr
-                  ? 'مثال: ارتداد من منطقة دعم قوية على فريم 4 ساعات مع تحسن الزخم...'
-                  : 'e.g. Bounce from 4H support zone with rising volume...'
-              }
-              className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
-            />
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+            <div className="md:col-span-2">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'ملاحظة قصيرة أو شرح فني (اختياري)' : 'Short Note / Technical Rationale (Optional)'}
+              </label>
+              <input
+                type="text"
+                value={explanation}
+                onChange={(e) => setExplanation(e.target.value)}
+                placeholder={
+                  isAr
+                    ? 'مثال: ارتداد من منطقة دعم قوية على فريم 4 ساعات مع تحسن الزخم...'
+                    : 'e.g. Bounce from 4H support zone with rising volume...'
+                }
+                className="w-full min-h-[40px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'تصنيف الظهور (عامة / Pro)' : 'Visibility Tier'}
+              </label>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#070A0F] border border-white/12">
+                <button
+                  type="button"
+                  onClick={() => setAccessTier('FREE')}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    accessTier === 'FREE'
+                      ? 'bg-white/15 text-[#F8FAFC]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {isAr ? 'عامة (للجميع)' : 'Public (Free)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccessTier('PRO')}
+                  className={`py-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                    accessTier === 'PRO'
+                      ? 'bg-[#D4AF37] text-[#070A0F]'
+                      : 'text-slate-400 hover:text-[#E5C158]'
+                  }`}
+                >
+                  <Crown className="w-3 h-3" />
+                  <span>{isAr ? 'حصرية Pro' : 'Pro Only'}</span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {previewStats && (
@@ -544,8 +581,8 @@ export function SignalsAdminManager({
                   ? 'جاري النشر...'
                   : 'Publishing...'
                 : isAr
-                  ? 'نشر الإشارة الآن'
-                  : 'Publish Signal Now'}
+                  ? 'نشر التوصية'
+                  : 'Publish Signal'}
             </span>
           </button>
         </form>
@@ -717,6 +754,7 @@ export function SignalEditModal({
   const [symbol, setSymbol] = useState('');
   const [direction, setDirection] = useState<SignalDirection>('LONG');
   const [tradeType, setTradeType] = useState<SignalTradeType>('SPOT_BUY');
+  const [accessTier, setAccessTier] = useState<SignalAccessTier>('FREE');
   const [timeframe, setTimeframe] = useState<Timeframe>('4h');
   const [status, setStatus] = useState<SignalStatus>('ACTIVE');
   const [entryLow, setEntryLow] = useState('');
@@ -734,6 +772,7 @@ export function SignalEditModal({
     setSymbol(signal.symbol);
     setDirection(signal.direction || (signal.stopLoss > signal.entryHigh ? 'SHORT' : 'LONG'));
     setTradeType(signal.tradeType || 'SPOT_BUY');
+    setAccessTier(signal.accessTier === 'PRO' ? 'PRO' : 'FREE');
     setTimeframe(signal.timeframe);
     setStatus(signal.status);
     setEntryLow(String(signal.entryLow));
@@ -757,6 +796,7 @@ export function SignalEditModal({
         symbol: normalizeSymbolInput(symbol),
         direction,
         tradeType,
+        accessTier,
         timeframe,
         status,
         entryLow: Number(entryLow),
@@ -928,7 +968,7 @@ export function SignalEditModal({
                 className="w-full min-h-[38px] px-3 rounded-lg bg-[#070A0F] border border-white/12 text-xs font-mono-num text-[#F8FAFC]"
               />
             </div>
-            <div className="col-span-2">
+            <div>
               <label className="block text-[11px] text-slate-400 mb-1">
                 {isAr ? 'نوع الصفقة' : 'Trade Type'}
               </label>
@@ -940,6 +980,19 @@ export function SignalEditModal({
                 <option value="SPOT_BUY">{isAr ? 'فورية (Spot Buy)' : 'Spot Buy'}</option>
                 <option value="SPOT_SCALP">{isAr ? 'مضاربة سريعة (Scalp)' : 'Scalp'}</option>
                 <option value="SPOT_SWING">{isAr ? 'سوينج (Swing)' : 'Swing'}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'تصنيف الظهور' : 'Access Tier'}
+              </label>
+              <select
+                value={accessTier}
+                onChange={(e) => setAccessTier(e.target.value as SignalAccessTier)}
+                className="w-full min-h-[38px] px-3 rounded-lg bg-[#070A0F] border border-[#D4AF37]/30 text-xs text-[#E5C158]"
+              >
+                <option value="FREE">{isAr ? 'عامة (Free)' : 'Public (Free)'}</option>
+                <option value="PRO">{isAr ? 'حصرية لمشتركي Pro' : 'Pro Exclusive'}</option>
               </select>
             </div>
           </div>
@@ -1027,6 +1080,17 @@ export function AdminSignalRowActions({
     }
   };
 
+  const handleToggleTier = async () => {
+    setBusy(true);
+    try {
+      const nextTier: SignalAccessTier = signal.accessTier === 'PRO' ? 'FREE' : 'PRO';
+      const updated = await updateSignalById(signal.id, { accessTier: nextTier });
+      if (updated) onUpdated(updated);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const isClosed =
     signal.status === 'STOP_LOSS_HIT' ||
     signal.status === 'TP3_HIT' ||
@@ -1043,6 +1107,28 @@ export function AdminSignalRowActions({
         >
           <Edit3 className="w-3 h-3 text-[#D4AF37]" />
           <span>{isAr ? 'تعديل' : 'Edit'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleTier}
+          disabled={busy}
+          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+            signal.accessTier === 'PRO'
+              ? 'bg-[#D4AF37]/20 text-[#E5C158] border border-[#D4AF37]/40'
+              : 'bg-white/8 text-slate-300 hover:text-[#E5C158]'
+          }`}
+        >
+          <Crown className="w-3 h-3" />
+          <span>
+            {signal.accessTier === 'PRO'
+              ? isAr
+                ? 'تصنيف: Pro'
+                : 'Tier: Pro'
+              : isAr
+                ? 'تحويل لـ Pro'
+                : 'Make Pro'}
+          </span>
         </button>
 
         {!isClosed && (

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScanLine, Upload } from 'lucide-react';
+import { Crown, ScanLine, Upload } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { ApiError, apiFetch } from '../lib/api.ts';
 import { AiReportView } from '../components/AiReportView.tsx';
@@ -8,7 +8,7 @@ import type { AiAnalysisReport, Timeframe } from '../types/trading.ts';
 const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 
 export function ChartVisionPage() {
-  const { language, t, navigate, user } = useApp();
+  const { language, t, navigate, user, isPro } = useApp();
   const isAr = language === 'ar';
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -18,6 +18,7 @@ export function ChartVisionPage() {
   const [confirmedTimeframe, setConfirmedTimeframe] = useState<Timeframe | ''>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [upgradeRequired, setUpgradeRequired] = useState(false);
   const [report, setReport] = useState<AiAnalysisReport | null>(null);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -55,6 +56,7 @@ export function ChartVisionPage() {
     }
     setLoading(true);
     setError(null);
+    setUpgradeRequired(false);
     try {
       const res = await apiFetch<{ report: AiAnalysisReport }>('/api/ai/analyze-image', {
         method: 'POST',
@@ -71,6 +73,9 @@ export function ChartVisionPage() {
         setConfirmedSymbol(res.report.recognizedChartInfo.pair);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setUpgradeRequired(true);
+      }
       setError(err instanceof ApiError || err instanceof Error ? err.message : 'Vision analysis failed');
     } finally {
       setLoading(false);
@@ -83,6 +88,12 @@ export function ChartVisionPage() {
         <h1 className="text-2xl font-bold text-[#F8FAFC] flex items-center gap-2.5">
           <ScanLine className="w-6 h-6 text-[#D4AF37]" />
           <span>{t.ai.visionTitle}</span>
+          {isPro && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E5C158] text-[#070A0F] text-xs font-extrabold">
+              <Crown className="w-3.5 h-3.5" />
+              <span>PRO</span>
+            </span>
+          )}
         </h1>
         <p className="text-xs text-slate-400 mt-1">{t.ai.uploadPrompt}</p>
       </div>
@@ -148,8 +159,17 @@ export function ChartVisionPage() {
         </div>
 
         {error && (
-          <div className="p-3 rounded-lg bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444]">
-            {error}
+          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444] flex flex-wrap items-center justify-between gap-3">
+            <span>{error}</span>
+            {upgradeRequired && !isPro && (
+              <button
+                type="button"
+                onClick={() => navigate('/pricing')}
+                className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] font-bold cursor-pointer"
+              >
+                {isAr ? 'الترقية إلى خطة Pro' : 'Upgrade to Pro'}
+              </button>
+            )}
           </div>
         )}
       </form>

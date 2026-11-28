@@ -15,6 +15,9 @@ export interface AuthenticatedUser {
   emailVerified: boolean;
   role: 'user' | 'admin';
   plan: 'free' | 'pro';
+  isPro?: boolean;
+  proCycle?: string;
+  proExpiresAt?: string | null;
   status: 'active' | 'suspended';
   adminClaimVerified: boolean;
 }
@@ -67,6 +70,9 @@ async function resolveSupabaseBearerUser(token: string): Promise<AuthenticatedUs
       emailVerified: true,
       role: synced.role,
       plan: synced.plan,
+      isPro: synced.isPro,
+      proCycle: synced.proCycle,
+      proExpiresAt: synced.proExpiresAt,
       status: synced.status,
       adminClaimVerified: synced.role === 'admin',
     };
@@ -127,6 +133,9 @@ export async function resolveAuthUser(
       emailVerified: synced.emailVerified,
       role: synced.role,
       plan: synced.plan,
+      isPro: synced.isPro,
+      proCycle: synced.proCycle,
+      proExpiresAt: synced.proExpiresAt,
       status: synced.status,
       adminClaimVerified: synced.adminClaimVerified,
     },

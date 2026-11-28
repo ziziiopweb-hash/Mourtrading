@@ -6,8 +6,10 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  Crown,
   Eye,
   EyeOff,
+  Lock,
   Radio,
   RefreshCw,
   Search,
@@ -16,6 +18,8 @@ import {
   SlidersHorizontal,
   TrendingDown,
   TrendingUp,
+  Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react';
 import {
@@ -31,6 +35,11 @@ import {
   isSignalProfitTargetHit,
 } from '../lib/signalEvaluator.ts';
 import {
+  getSoundAlertsEnabled,
+  playSignalHitSound,
+  setSoundAlertsEnabled,
+} from '../lib/signalSound.ts';
+import {
   evaluateActiveSignalsNow,
   fetchAllSignals,
   getPriceMonitoringEnabled,
@@ -44,10 +53,11 @@ type StatusQuickFilter = 'ALL' | 'ACTIVE' | 'TARGETS_HIT' | 'STOP_LOSS_HIT';
 type SourceQuickFilter = 'ALL' | 'MANUAL' | 'AUTO';
 
 export function SignalsPage() {
-  const { isAdmin, language, t, navigate, tickers, tickerMap } = useApp();
+  const { isAdmin, isPro, language, t, navigate, tickers, tickerMap } = useApp();
   const { user: clerkUser } = useUser();
   const isAr = language === 'ar';
   const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
+  const hasProAccess = Boolean(isPro || hasAdminMetadata);
 
   const [signals, setSignals] = useState<SignalWithLive[]>([]);
   const [events, setEvents] = useState<SignalEvent[]>([]);
@@ -57,6 +67,9 @@ export function SignalsPage() {
 
   const [monitoringEnabled, setMonitoringEnabled] = useState<boolean>(() =>
     getPriceMonitoringEnabled(),
+  );
+  const [soundAlertsEnabled, setSoundAlertsState] = useState<boolean>(() =>
+    getSoundAlertsEnabled(),
   );
   const [checkingNow, setCheckingNow] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
@@ -95,7 +108,7 @@ export function SignalsPage() {
 
   useEffect(() => {
     loadSignals();
-  }, [loadSignals]);
+  }, [loadSignals, hasProAccess]);
 
   const runLiveEvaluation = useCallback(
     async (force = false) => {
@@ -118,6 +131,17 @@ export function SignalsPage() {
         setEvents(res.events);
         setLastCheckedAt(res.checkedAt);
         if (res.changedIds.length > 0) {
+          if (hasProAccess && soundAlertsEnabled) {
+            const changedSet = new Set(res.changedIds);
+            const hitSl = res.signals.some(
+              (s) => changedSet.has(s.id) && s.status === 'STOP_LOSS_HIT',
+            );
+            const hitTp = res.signals.some(
+              (s) => changedSet.has(s.id) && isSignalProfitTargetHit(s.status),
+            );
+            if (hitTp) playSignalHitSound('TP');
+            else if (hitSl) playSignalHitSound('SL');
+          }
           setMonitorToast(
             isAr
               ? `تم تحديث حالة ${res.changedIds.length} صفقة تلقائياً بناءً على السعر الحي.`
@@ -130,7 +154,7 @@ export function SignalsPage() {
         if (force) setCheckingNow(false);
       }
     },
-    [backendAvailable, isAr],
+    [backendAvailable, hasProAccess, isAr, soundAlertsEnabled],
   );
 
   // Automatic periodic price monitoring every 8s while enabled
@@ -183,6 +207,19 @@ export function SignalsPage() {
     }
   };
 
+  const handleToggleSoundAlerts = () => {
+    if (!hasProAccess) {
+      navigate('/pricing');
+      return;
+    }
+    const next = !soundAlertsEnabled;
+    setSoundAlertsState(next);
+    setSoundAlertsEnabled(next);
+    if (next) {
+      playSignalHitSound('TP');
+    }
+  };
+
   // Summary counters
   const stats = useMemo(() => {
     let active = 0;
@@ -224,25 +261,25 @@ export function SignalsPage() {
     switch (status) {
       case 'TP1_HIT':
         return {
-          label: isAr ? 'محققة للهدف 1 (TP1)' : 'Target 1 Hit',
+          label: isAr ? 'ضربة الهدف (TP1)' : 'TP1 Hit',
           badgeClass: 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/35',
           textClass: 'text-[#10B981]',
         };
       case 'TP2_HIT':
         return {
-          label: isAr ? 'محققة للهدف 2 (TP2)' : 'Target 2 Hit',
+          label: isAr ? 'ضربة الهدف (TP2)' : 'TP2 Hit',
           badgeClass: 'bg-[#10B981]/15 text-[#10B981] border-[#10B981]/35',
           textClass: 'text-[#10B981]',
         };
       case 'TP3_HIT':
         return {
-          label: isAr ? 'محققة لجميع الأهداف (TP3)' : 'All Targets Hit',
+          label: isAr ? 'ضربة الهدف (TP3)' : 'TP3 Hit',
           badgeClass: 'bg-[#10B981]/20 text-[#34D399] border-[#10B981]/45',
           textClass: 'text-[#10B981]',
         };
       case 'STOP_LOSS_HIT':
         return {
-          label: isAr ? 'مغلقة بالخسارة (SL)' : 'Stopped Out (Loss)',
+          label: isAr ? 'مغلقة بالخسارة (SL)' : 'Stopped Out (SL)',
           badgeClass: 'bg-[#EF4444]/15 text-[#EF4444] border-[#EF4444]/40',
           textClass: 'text-[#EF4444]',
         };
@@ -315,11 +352,11 @@ export function SignalsPage() {
               <span>
                 {showAdminPanel
                   ? isAr
-                    ? 'إخفاء لوحة الإدارة'
-                    : 'Hide Admin Panel'
+                    ? 'إخفاء لوحة تحكم الإشارات'
+                    : 'Hide Signals Control Panel'
                   : isAr
-                    ? 'إدارة ونشر الصفقات'
-                    : 'Manage Signals'}
+                    ? 'فتح لوحة تحكم الإشارات (المشرف)'
+                    : 'Open Signals Control Panel'}
               </span>
             </button>
           )}
@@ -347,7 +384,7 @@ export function SignalsPage() {
         </div>
 
         <div className="bg-[#0D131F] border border-[#10B981]/25 rounded-xl p-4">
-          <div className="text-xs text-slate-400">{isAr ? 'محققة للأهداف' : 'Targets Hit'}</div>
+          <div className="text-xs text-slate-400">{isAr ? 'ضربة هدف (TP)' : 'TP Hit'}</div>
           <div className="text-2xl font-bold font-mono-num text-[#10B981] mt-1">
             {stats.targetsHit}
           </div>
@@ -407,6 +444,39 @@ export function SignalsPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={handleToggleSoundAlerts}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer border ${
+              !hasProAccess
+                ? 'bg-[#D4AF37]/10 border-[#D4AF37]/30 text-[#E5C158] hover:bg-[#D4AF37]/20'
+                : soundAlertsEnabled
+                  ? 'bg-[#D4AF37]/18 border-[#D4AF37]/45 text-[#E5C158]'
+                  : 'bg-[#070A0F] border-white/12 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {!hasProAccess ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : soundAlertsEnabled ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {!hasProAccess
+                ? isAr
+                  ? 'تنبيهات صوتية (Pro)'
+                  : 'Sound Alerts (Pro)'
+                : soundAlertsEnabled
+                  ? isAr
+                    ? 'التنبيهات الصوتية: مفعّلة'
+                    : 'Sound Alerts: ON'
+                  : isAr
+                    ? 'التنبيهات الصوتية: صامتة'
+                    : 'Sound Alerts: OFF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => runLiveEvaluation(true)}
             disabled={checkingNow}
             className="px-3 py-1.5 rounded-lg bg-[#070A0F] border border-white/12 hover:border-[#D4AF37]/40 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
@@ -460,7 +530,7 @@ export function SignalsPage() {
               [
                 { id: 'ALL', label: isAr ? 'الكل' : 'All' },
                 { id: 'ACTIVE', label: isAr ? 'نشطة' : 'Active' },
-                { id: 'TARGETS_HIT', label: isAr ? 'محققة للأهداف' : 'Targets Hit' },
+                { id: 'TARGETS_HIT', label: isAr ? 'ضربة هدف' : 'TP Hit' },
                 { id: 'STOP_LOSS_HIT', label: isAr ? 'مغلقة بالخسارة' : 'Stopped Out' },
               ] as const
             ).map((item) => (
@@ -536,11 +606,14 @@ export function SignalsPage() {
             const livePrice = tickerMap.get(sig.symbol)?.lastPrice ?? sig.livePrice ?? null;
             const statusMeta = getStatusMeta(sig.status);
             const direction = sig.direction === 'SHORT' || sig.stopLoss > sig.entryHigh ? 'SHORT' : 'LONG';
+            const isProTagged = sig.accessTier === 'PRO' || Boolean(sig.locked);
+            const isLockedForViewer = isProTagged && !hasProAccess;
             const refEntry = sig.entryReferencePrice || (sig.entryLow + sig.entryHigh) / 2;
-            const livePnl =
-              typeof sig.actualResultPercent === 'number'
+            const livePnl = isLockedForViewer
+              ? null
+              : typeof sig.actualResultPercent === 'number'
                 ? sig.actualResultPercent
-                : livePrice && livePrice > 0
+                : livePrice && livePrice > 0 && refEntry > 0
                   ? computeSignalResultPercent(direction, refEntry, livePrice)
                   : null;
             const isAuto = sig.source === 'AUTO' || sig.source === 'AI';
@@ -550,17 +623,26 @@ export function SignalsPage() {
               <div
                 key={sig.id}
                 className={`bg-[#0D131F] border rounded-2xl p-5 space-y-4 transition-colors ${
-                  sig.status === 'STOP_LOSS_HIT'
-                    ? 'border-[#EF4444]/35'
-                    : isSignalProfitTargetHit(sig.status)
-                      ? 'border-[#10B981]/35'
-                      : 'border-white/10'
+                  isLockedForViewer
+                    ? 'border-[#D4AF37]/40'
+                    : sig.status === 'STOP_LOSS_HIT'
+                      ? 'border-[#EF4444]/35'
+                      : isSignalProfitTargetHit(sig.status)
+                        ? 'border-[#10B981]/35'
+                        : 'border-white/10'
                 }`}
               >
                 {/* Card Header */}
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {isProTagged && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-gradient-to-r from-[#D4AF37] to-[#E5C158] text-[#070A0F] font-extrabold">
+                          <Crown className="w-3 h-3" />
+                          <span>PRO</span>
+                        </span>
+                      )}
+
                       <span
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold ${
                           isAuto
@@ -639,96 +721,139 @@ export function SignalsPage() {
                   </div>
                 </div>
 
-                {/* Levels Grid */}
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono-num text-xs">
-                  <div className="p-2 rounded-lg bg-[#070A0F] border border-white/6">
-                    <div className="text-slate-500 text-[10px]">{isAr ? 'الدخول' : 'Entry'}</div>
-                    <div className="text-slate-200 font-semibold mt-0.5">
-                      {singleEntry
-                        ? formatPrice(sig.entryLow)
-                        : `${formatPrice(sig.entryLow)}–${formatPrice(sig.entryHigh)}`}
+                {/* Levels Grid — Masked & Locked for non-Pro users when signal is PRO */}
+                {isLockedForViewer ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono-num text-xs opacity-60">
+                      {[
+                        isAr ? 'الدخول' : 'Entry',
+                        'TP1',
+                        'TP2',
+                        'TP3',
+                        isAr ? 'وقف الخسارة' : 'SL',
+                        isAr ? 'السعر الحي' : 'Live',
+                      ].map((lbl, idx) => (
+                        <div key={idx} className="p-2 rounded-lg bg-[#070A0F] border border-white/6">
+                          <div className="text-slate-500 text-[10px]">{lbl}</div>
+                          <div className="text-slate-400 font-semibold mt-0.5 select-none">
+                            {idx === 5 && livePrice ? formatPrice(livePrice) : '•••••'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-gradient-to-br from-[#D4AF37]/12 via-[#070A0F] to-[#070A0F] border border-[#D4AF37]/40 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 text-xs">
+                        <Lock className="w-4 h-4 text-[#E5C158] shrink-0" />
+                        <span className="text-slate-200 font-medium">
+                          {isAr
+                            ? 'هذه التوصية حصرية لمشتركي Pro — مناطق الدخول والأهداف ووقف الخسارة مخفية.'
+                            : 'Exclusive Pro Signal — Entry zone, targets, and Stop Loss are locked.'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/pricing')}
+                        className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] text-xs font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'اشترك في Pro لفتح الإشارة' : 'Subscribe to Pro to Unlock'}</span>
+                      </button>
                     </div>
                   </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 font-mono-num text-xs">
+                      <div className="p-2 rounded-lg bg-[#070A0F] border border-white/6">
+                        <div className="text-slate-500 text-[10px]">{isAr ? 'الدخول' : 'Entry'}</div>
+                        <div className="text-slate-200 font-semibold mt-0.5">
+                          {singleEntry
+                            ? formatPrice(sig.entryLow)
+                            : `${formatPrice(sig.entryLow)}–${formatPrice(sig.entryHigh)}`}
+                        </div>
+                      </div>
 
-                  <div
-                    className={`p-2 rounded-lg bg-[#070A0F] border ${
-                      sig.status === 'TP1_HIT' || sig.status === 'TP2_HIT' || sig.status === 'TP3_HIT'
-                        ? 'border-[#10B981]/50 bg-[#10B981]/8'
-                        : 'border-white/6'
-                    }`}
-                  >
-                    <div className="text-slate-500 text-[10px]">TP1</div>
-                    <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp1)}</div>
-                  </div>
+                      <div
+                        className={`p-2 rounded-lg bg-[#070A0F] border ${
+                          sig.status === 'TP1_HIT' || sig.status === 'TP2_HIT' || sig.status === 'TP3_HIT'
+                            ? 'border-[#10B981]/50 bg-[#10B981]/8'
+                            : 'border-white/6'
+                        }`}
+                      >
+                        <div className="text-slate-500 text-[10px]">TP1</div>
+                        <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp1)}</div>
+                      </div>
 
-                  <div
-                    className={`p-2 rounded-lg bg-[#070A0F] border ${
-                      sig.status === 'TP2_HIT' || sig.status === 'TP3_HIT'
-                        ? 'border-[#10B981]/50 bg-[#10B981]/8'
-                        : 'border-white/6'
-                    }`}
-                  >
-                    <div className="text-slate-500 text-[10px]">TP2</div>
-                    <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp2)}</div>
-                  </div>
+                      <div
+                        className={`p-2 rounded-lg bg-[#070A0F] border ${
+                          sig.status === 'TP2_HIT' || sig.status === 'TP3_HIT'
+                            ? 'border-[#10B981]/50 bg-[#10B981]/8'
+                            : 'border-white/6'
+                        }`}
+                      >
+                        <div className="text-slate-500 text-[10px]">TP2</div>
+                        <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp2)}</div>
+                      </div>
 
-                  <div
-                    className={`p-2 rounded-lg bg-[#070A0F] border ${
-                      sig.status === 'TP3_HIT'
-                        ? 'border-[#10B981]/50 bg-[#10B981]/8'
-                        : 'border-white/6'
-                    }`}
-                  >
-                    <div className="text-slate-500 text-[10px]">TP3</div>
-                    <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp3)}</div>
-                  </div>
+                      <div
+                        className={`p-2 rounded-lg bg-[#070A0F] border ${
+                          sig.status === 'TP3_HIT'
+                            ? 'border-[#10B981]/50 bg-[#10B981]/8'
+                            : 'border-white/6'
+                        }`}
+                      >
+                        <div className="text-slate-500 text-[10px]">TP3</div>
+                        <div className="text-[#10B981] font-semibold mt-0.5">{formatPrice(sig.tp3)}</div>
+                      </div>
 
-                  <div
-                    className={`p-2 rounded-lg bg-[#070A0F] border ${
-                      sig.status === 'STOP_LOSS_HIT'
-                        ? 'border-[#EF4444]/55 bg-[#EF4444]/10'
-                        : 'border-white/6'
-                    }`}
-                  >
-                    <div className="text-slate-500 text-[10px]">{isAr ? 'وقف الخسارة' : 'SL'}</div>
-                    <div className="text-[#EF4444] font-semibold mt-0.5">
-                      {formatPrice(sig.stopLoss)}
+                      <div
+                        className={`p-2 rounded-lg bg-[#070A0F] border ${
+                          sig.status === 'STOP_LOSS_HIT'
+                            ? 'border-[#EF4444]/55 bg-[#EF4444]/10'
+                            : 'border-white/6'
+                        }`}
+                      >
+                        <div className="text-slate-500 text-[10px]">{isAr ? 'وقف الخسارة' : 'SL'}</div>
+                        <div className="text-[#EF4444] font-semibold mt-0.5">
+                          {formatPrice(sig.stopLoss)}
+                        </div>
+                      </div>
+
+                      <div className="p-2 rounded-lg bg-[#070A0F] border border-white/6">
+                        <div className="text-slate-500 text-[10px]">
+                          {sig.closePrice && isSignalMonitoringTerminal(sig.status)
+                            ? isAr
+                              ? 'سعر الإغلاق'
+                              : 'Close'
+                            : isAr
+                              ? 'السعر الحي'
+                              : 'Live'}
+                        </div>
+                        <div className="text-[#E5C158] font-semibold mt-0.5">
+                          {sig.closePrice && isSignalMonitoringTerminal(sig.status)
+                            ? formatPrice(sig.closePrice)
+                            : livePrice
+                              ? formatPrice(livePrice)
+                              : '—'}
+                        </div>
+                      </div>
                     </div>
-                  </div>
 
-                  <div className="p-2 rounded-lg bg-[#070A0F] border border-white/6">
-                    <div className="text-slate-500 text-[10px]">
-                      {sig.closePrice && isSignalMonitoringTerminal(sig.status)
-                        ? isAr
-                          ? 'سعر الإغلاق'
-                          : 'Close'
-                        : isAr
-                          ? 'السعر الحي'
-                          : 'Live'}
-                    </div>
-                    <div className="text-[#E5C158] font-semibold mt-0.5">
-                      {sig.closePrice && isSignalMonitoringTerminal(sig.status)
-                        ? formatPrice(sig.closePrice)
-                        : livePrice
-                          ? formatPrice(livePrice)
-                          : '—'}
-                    </div>
-                  </div>
-                </div>
+                    {sig.explanation && (
+                      <p className="text-xs text-slate-300 leading-relaxed">{sig.explanation}</p>
+                    )}
 
-                {sig.explanation && (
-                  <p className="text-xs text-slate-300 leading-relaxed">{sig.explanation}</p>
-                )}
-
-                {sig.ambiguityNote && (
-                  <div className="p-2.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[11px] text-[#E5C158] flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{sig.ambiguityNote}</span>
-                  </div>
+                    {sig.ambiguityNote && (
+                      <div className="p-2.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-[11px] text-[#E5C158] flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>{sig.ambiguityNote}</span>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 <div className="text-[11px] font-mono-num text-slate-400 flex flex-wrap items-center justify-between gap-2 border-t border-white/6 pt-2">
-                  <span>R:R 1 : {sig.riskRewardRatio}</span>
+                  <span>{isLockedForViewer ? 'PRO SIGNAL' : `R:R 1 : ${sig.riskRewardRatio}`}</span>
                   <span>
                     {sig.closedAt
                       ? `${isAr ? 'أُغلقت:' : 'Closed:'} ${formatTimestamp(sig.closedAt, language)}`
@@ -736,7 +861,7 @@ export function SignalsPage() {
                   </span>
                 </div>
 
-                {/* Admin Only Row Controls (Edit, Close TP, Close SL, Close, Delete) */}
+                {/* Admin Only Row Controls (Edit, Tier Toggle, Close TP, Close SL, Close, Delete) */}
                 {hasAdminMetadata && (
                   <AdminSignalRowActions
                     signal={sig}
@@ -760,6 +885,9 @@ export function SignalsPage() {
           </h2>
           <div className="divide-y divide-white/6 text-xs font-mono-num">
             {events.slice(0, 15).map((ev) => {
+              const related = signals.find((s) => s.id === ev.signalId);
+              const hideEvPrice =
+                !hasProAccess && (related?.accessTier === 'PRO' || related?.locked);
               const evColor =
                 ev.eventType === 'STOP_LOSS_HIT'
                   ? 'text-[#EF4444]'
@@ -772,7 +900,9 @@ export function SignalsPage() {
                 <div key={ev.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-[#F8FAFC]">{ev.symbol}</span>
                   <span className={evColor}>{ev.eventType}</span>
-                  <span className="text-slate-300">${formatPrice(ev.triggerPrice)}</span>
+                  <span className="text-slate-300">
+                    {hideEvPrice ? '•••••' : `$${formatPrice(ev.triggerPrice)}`}
+                  </span>
                   <span className={ev.resultPercent >= 0 ? 'text-[#10B981]' : 'text-[#EF4444]'}>
                     {formatPercent(ev.resultPercent)}
                   </span>

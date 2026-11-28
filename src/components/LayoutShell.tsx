@@ -14,12 +14,14 @@ import {
   LogOut,
   Menu,
   ScanLine,
+  ShieldCheck,
   Signal,
   Star,
   User,
+  Users,
   X,
 } from 'lucide-react';
-import { Show, UserButton } from '@clerk/react';
+import { Show, UserButton, useUser } from '@clerk/react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { MourLogo } from './Logo.tsx';
 import { OfflineIndicator, PWAInstallBanner } from './PWAInstallPrompt.tsx';
@@ -32,6 +34,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     route,
     navigate,
     user,
+    isAdmin,
     clerkActive,
     openClerkSignIn,
     logout,
@@ -39,10 +42,11 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     unreadCount,
     announcement,
   } = useApp();
+  const { user: clerkUser } = useUser();
+  const hasAdminMetadata = Boolean(isAdmin && clerkUser?.publicMetadata?.role === 'admin');
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const currentPath = route.split('?')[0];
-  const isAr = language === 'ar';
 
   interface NavItem {
     path: string;
@@ -76,6 +80,13 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     {
       items: [
         { path: '/profile', label: t.nav.profile, icon: User },
+        ...(hasAdminMetadata
+          ? [
+              { path: '/admin/signals', label: t.nav.adminSignals, icon: Signal },
+              { path: '/admin/users', label: t.nav.adminUsers, icon: Users },
+              { path: '/admin', label: t.nav.admin, icon: ShieldCheck },
+            ]
+          : []),
       ],
     },
   ];

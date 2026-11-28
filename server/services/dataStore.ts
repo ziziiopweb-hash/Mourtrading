@@ -17,12 +17,18 @@ import {
   createDefaultAutoSignalsConfigRow,
   localStore,
   type LocalPriceAlertRow,
+  type LocalProPaymentRequestRow,
+  type LocalProSubscriptionRow,
   type LocalSignalRow,
   type LocalUserProfileRow,
 } from './localStore.ts';
 import type {
   AiAnalysisReport,
   AutoSignalsConfig,
+  ProPlanCycle,
+  ProPaymentRequest,
+  ProSubscriptionRecord,
+  SignalAccessTier,
   SignalDirection,
   SignalSource,
   SignalStatus,
@@ -65,14 +71,62 @@ export function clerkIdToDeterministicUuid(clerkUserId: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
+function isProRecordCurrentlyActive(rec: LocalProSubscriptionRow | undefined): boolean {
+  if (!rec || !rec.is_pro) return false;
+  if (!rec.expires_at) return true;
+  const expMs = Date.parse(rec.expires_at);
+  return Number.isFinite(expMs) && expMs > Date.now();
+}
+
+function enrichPlanWithProRecord(email: string, dbPlan: 'free' | 'pro') {
+  const normEmail = email.trim().toLowerCase();
+  const proRec = localStore.data.pro_subscriptions.find((r) => r.email.toLowerCase() === normEmail);
+  if (proRec) {
+    if (isProRecordCurrentlyActive(proRec)) {
+      return {
+        plan: 'pro' as const,
+        isPro: true,
+        proCycle: proRec.cycle,
+        proExpiresAt: proRec.expires_at,
+      };
+    }
+    if (proRec.is_pro && proRec.expires_at && Date.parse(proRec.expires_at) <= Date.now()) {
+      proRec.is_pro = false;
+      proRec.plan = 'free';
+      proRec.updated_at = new Date().toISOString();
+      localStore.save();
+    }
+    return {
+      plan: 'free' as const,
+      isPro: false,
+      proCycle: proRec.cycle,
+      proExpiresAt: proRec.expires_at,
+    };
+  }
+  return {
+    plan: dbPlan,
+    isPro: dbPlan === 'pro',
+    proCycle: undefined,
+    proExpiresAt: undefined,
+  };
+}
+
 function mapProfileRow(row: Record<string, unknown>, clerkUserId?: string) {
+  const email = String(row.email || '');
+  const role = row.role === 'admin' ? ('admin' as const) : ('user' as const);
+  const dbPlan = row.plan === 'pro' || role === 'admin' ? ('pro' as const) : ('free' as const);
+  const proInfo = enrichPlanWithProRecord(email, dbPlan);
+  const effectiveIsPro = role === 'admin' || proInfo.isPro;
   return {
     uid: String(row.id || ''),
     clerkUserId: row.clerk_user_id ? String(row.clerk_user_id) : clerkUserId,
-    email: String(row.email || ''),
+    email,
     displayName: row.display_name ? String(row.display_name) : undefined,
-    role: row.role === 'admin' ? ('admin' as const) : ('user' as const),
-    plan: row.plan === 'pro' ? ('pro' as const) : ('free' as const),
+    role,
+    plan: effectiveIsPro ? ('pro' as const) : ('free' as const),
+    isPro: effectiveIsPro,
+    proCycle: proInfo.proCycle,
+    proExpiresAt: proInfo.proExpiresAt,
     status: row.status === 'suspended' ? ('suspended' as const) : ('active' as const),
     createdAt: String(row.created_at || new Date().toISOString()),
     updatedAt: String(row.updated_at || new Date().toISOString()),
@@ -100,15 +154,40 @@ export async function syncClerkIdentityToStore(input: {
   verified: boolean;
   displayName: string;
   clerkMetaRole: unknown;
+  clerkMetaIsPro?: unknown;
+  clerkMetaPlan?: unknown;
+  clerkMetaProExpiresAt?: unknown;
 }): Promise<{
   uid: string;
   role: 'user' | 'admin';
   plan: 'free' | 'pro';
+  isPro: boolean;
+  proCycle?: ProPlanCycle;
+  proExpiresAt?: string | null;
   status: 'active' | 'suspended';
 }> {
-  const { clerkUserId, email, verified, displayName, clerkMetaRole } = input;
-  const isReservedAdmin = email === ENV.ADMIN_EMAIL && verified;
+  const {
+    clerkUserId,
+    email,
+    verified,
+    displayName,
+    clerkMetaRole,
+    clerkMetaIsPro,
+    clerkMetaPlan,
+    clerkMetaProExpiresAt,
+  } = input;
+  const normEmail = email.trim().toLowerCase();
+  const isReservedAdmin = normEmail === ENV.ADMIN_EMAIL && verified;
   const nowIso = new Date().toISOString();
+  const localPro = verified ? enrichPlanWithProRecord(normEmail, 'free') : { plan: 'free' as const, isPro: false, proCycle: undefined, proExpiresAt: undefined };
+  const metaExpiresMs =
+    typeof clerkMetaProExpiresAt === 'string' && clerkMetaProExpiresAt
+      ? Date.parse(clerkMetaProExpiresAt)
+      : null;
+  const hasActiveClerkMetaPro =
+    verified &&
+    (clerkMetaIsPro === true || clerkMetaPlan === 'pro') &&
+    (metaExpiresMs === null || (Number.isFinite(metaExpiresMs) && metaExpiresMs > Date.now()));
 
   return withSupabaseOrLocal(
     async (supabase) => {
@@ -156,7 +235,14 @@ export async function syncClerkIdentityToStore(input: {
           isReservedAdmin || (verified && (clerkMetaRole === 'admin' || dbRole === 'admin'))
             ? 'admin'
             : 'user';
-        const finalPlan = existingRow.plan === 'pro' ? 'pro' : 'free';
+        const dbPlan = existingRow.plan === 'pro' ? 'pro' : 'free';
+        const hasProRec = localStore.data.pro_subscriptions.some(
+          (r) => r.email.toLowerCase() === normEmail,
+        );
+        const finalIsPro =
+          finalRole === 'admin' ||
+          (hasProRec ? localPro.isPro : dbPlan === 'pro' || hasActiveClerkMetaPro);
+        const finalPlan = finalIsPro ? 'pro' : 'free';
         const finalStatus = isReservedAdmin
           ? 'active'
           : existingRow.status === 'suspended'
@@ -165,6 +251,7 @@ export async function syncClerkIdentityToStore(input: {
 
         const updatePatch: Record<string, unknown> = {
           role: finalRole,
+          plan: finalPlan,
           last_login_at: nowIso,
           updated_at: nowIso,
         };
@@ -176,17 +263,27 @@ export async function syncClerkIdentityToStore(input: {
         }
         await supabase.from('user_profiles').update(updatePatch).eq('id', canonicalUid);
 
-        return { uid: canonicalUid, role: finalRole, plan: finalPlan, status: finalStatus };
+        return {
+          uid: canonicalUid,
+          role: finalRole,
+          plan: finalPlan,
+          isPro: finalIsPro,
+          proCycle: localPro.proCycle,
+          proExpiresAt: localPro.proExpiresAt,
+          status: finalStatus,
+        };
       }
 
       const canonicalUid = clerkIdToDeterministicUuid(clerkUserId);
       const finalRole = isReservedAdmin || (verified && clerkMetaRole === 'admin') ? 'admin' : 'user';
+      const initialIsPro = finalRole === 'admin' || localPro.isPro || hasActiveClerkMetaPro;
+      const initialPlan = initialIsPro ? 'pro' : 'free';
       const insertPayload: Record<string, unknown> = {
         id: canonicalUid,
-        email,
+        email: normEmail,
         display_name: displayName,
         role: finalRole,
-        plan: 'free',
+        plan: initialPlan,
         status: 'active',
         last_login_at: nowIso,
         created_at: nowIso,
@@ -207,7 +304,15 @@ export async function syncClerkIdentityToStore(input: {
         supabase.from('portfolios').upsert({ user_id: canonicalUid }, { onConflict: 'user_id' }),
         supabase
           .from('subscriptions')
-          .upsert({ user_id: canonicalUid, plan: 'free', status: 'active', daily_ai_limit: 3 }, { onConflict: 'user_id' }),
+          .upsert(
+            {
+              user_id: canonicalUid,
+              plan: initialPlan,
+              status: 'active',
+              daily_ai_limit: initialIsPro ? 50 : 3,
+            },
+            { onConflict: 'user_id' },
+          ),
         supabase.from('favorites').upsert(
           [
             { user_id: canonicalUid, symbol: 'BTCUSDT' },
@@ -219,13 +324,21 @@ export async function syncClerkIdentityToStore(input: {
         ),
       ]);
 
-      return { uid: canonicalUid, role: finalRole, plan: 'free', status: 'active' };
+      return {
+        uid: canonicalUid,
+        role: finalRole,
+        plan: initialPlan,
+        isPro: initialIsPro,
+        proCycle: localPro.proCycle,
+        proExpiresAt: localPro.proExpiresAt,
+        status: 'active',
+      };
     },
     () => {
       const db = localStore.data;
       let existing =
         db.user_profiles.find((u) => u.clerk_user_id === clerkUserId) ||
-        (verified ? db.user_profiles.find((u) => u.email.toLowerCase() === email) : undefined) ||
+        (verified ? db.user_profiles.find((u) => u.email.toLowerCase() === normEmail) : undefined) ||
         db.user_profiles.find((u) => u.id === clerkIdToDeterministicUuid(clerkUserId));
 
       if (existing) {
@@ -233,8 +346,13 @@ export async function syncClerkIdentityToStore(input: {
           isReservedAdmin || (verified && (clerkMetaRole === 'admin' || existing.role === 'admin'))
             ? 'admin'
             : 'user';
+        const hasProRec = db.pro_subscriptions.some((r) => r.email.toLowerCase() === normEmail);
+        const finalIsPro =
+          finalRole === 'admin' ||
+          (hasProRec ? localPro.isPro : existing.plan === 'pro' || hasActiveClerkMetaPro);
         existing.clerk_user_id = clerkUserId;
         existing.role = finalRole;
+        existing.plan = finalIsPro ? 'pro' : 'free';
         existing.status = isReservedAdmin ? 'active' : existing.status;
         if (!existing.display_name && displayName) {
           existing.display_name = displayName;
@@ -246,19 +364,24 @@ export async function syncClerkIdentityToStore(input: {
           uid: existing.id,
           role: existing.role,
           plan: existing.plan,
+          isPro: finalIsPro,
+          proCycle: localPro.proCycle,
+          proExpiresAt: localPro.proExpiresAt,
           status: existing.status,
         };
       }
 
       const canonicalUid = clerkIdToDeterministicUuid(clerkUserId);
       const finalRole = isReservedAdmin || (verified && clerkMetaRole === 'admin') ? 'admin' : 'user';
+      const initialIsPro = finalRole === 'admin' || localPro.isPro || hasActiveClerkMetaPro;
+      const initialPlan = initialIsPro ? 'pro' : 'free';
       const created: LocalUserProfileRow = {
         id: canonicalUid,
         clerk_user_id: clerkUserId,
-        email,
+        email: normEmail,
         display_name: displayName,
         role: finalRole,
-        plan: 'free',
+        plan: initialPlan,
         status: 'active',
         last_login_at: nowIso,
         created_at: nowIso,
@@ -298,7 +421,10 @@ export async function syncClerkIdentityToStore(input: {
       return {
         uid: canonicalUid,
         role: finalRole,
-        plan: 'free',
+        plan: initialPlan,
+        isPro: initialIsPro,
+        proCycle: localPro.proCycle,
+        proExpiresAt: localPro.proExpiresAt,
         status: 'active',
       };
     },
@@ -911,6 +1037,7 @@ export async function markAllUserNotificationsRead(uid: string): Promise<number>
 
 function mapAppConfig(c: Record<string, unknown>) {
   const def = createDefaultAppConfigRow();
+  const localCfg = localStore.data.app_config;
   return {
     freeDailyAiLimit: Number(c.free_daily_ai_limit ?? def.free_daily_ai_limit),
     proDailyAiLimit: Number(c.pro_daily_ai_limit ?? def.pro_daily_ai_limit),
@@ -920,6 +1047,11 @@ function mapAppConfig(c: Record<string, unknown>) {
     freeFeatures: Array.isArray(c.free_features) ? (c.free_features as string[]) : def.free_features,
     proFeatures: Array.isArray(c.pro_features) ? (c.pro_features as string[]) : def.pro_features,
     announcement: String(c.announcement ?? ''),
+    eWalletName: String(c.e_wallet_name ?? localCfg.e_wallet_name ?? def.e_wallet_name ?? ''),
+    eWalletAddress: String(c.e_wallet_address ?? localCfg.e_wallet_address ?? ''),
+    eWalletInstructions: String(
+      c.e_wallet_instructions ?? localCfg.e_wallet_instructions ?? def.e_wallet_instructions ?? '',
+    ),
     updatedAt: String(c.updated_at ?? def.updated_at),
   };
 }
@@ -964,8 +1096,29 @@ export async function updateGlobalAppConfig(d: {
   freeFeatures: string[];
   proFeatures: string[];
   announcement: string;
+  eWalletName?: string;
+  eWalletAddress?: string;
+  eWalletInstructions?: string;
 }) {
   const nowIso = new Date().toISOString();
+  const prevLocal = localStore.data.app_config;
+  localStore.data.app_config = {
+    id: 'global',
+    free_daily_ai_limit: d.freeDailyAiLimit,
+    pro_daily_ai_limit: d.proDailyAiLimit,
+    pro_monthly_price_usd: d.proMonthlyPriceUsd,
+    pro_annual_price_usd: d.proAnnualPriceUsd,
+    pro_duration_days: d.proDurationDays,
+    free_features: d.freeFeatures,
+    pro_features: d.proFeatures,
+    announcement: d.announcement,
+    e_wallet_name: d.eWalletName ?? prevLocal.e_wallet_name,
+    e_wallet_address: d.eWalletAddress ?? prevLocal.e_wallet_address,
+    e_wallet_instructions: d.eWalletInstructions ?? prevLocal.e_wallet_instructions,
+    updated_at: nowIso,
+  };
+  localStore.save();
+
   return withSupabaseOrLocal(
     async (sb) => {
       const { data, error } = await sb
@@ -993,22 +1146,7 @@ export async function updateGlobalAppConfig(d: {
       }
       return mapAppConfig(data);
     },
-    () => {
-      localStore.data.app_config = {
-        id: 'global',
-        free_daily_ai_limit: d.freeDailyAiLimit,
-        pro_daily_ai_limit: d.proDailyAiLimit,
-        pro_monthly_price_usd: d.proMonthlyPriceUsd,
-        pro_annual_price_usd: d.proAnnualPriceUsd,
-        pro_duration_days: d.proDurationDays,
-        free_features: d.freeFeatures,
-        pro_features: d.proFeatures,
-        announcement: d.announcement,
-        updated_at: nowIso,
-      };
-      localStore.save();
-      return mapAppConfig(localStore.data.app_config as unknown as Record<string, unknown>);
-    },
+    () => mapAppConfig(localStore.data.app_config as unknown as Record<string, unknown>),
   );
 }
 
@@ -1016,60 +1154,76 @@ export async function getUserAiQuota(
   userId: string,
   fallbackPlan: 'free' | 'pro',
   fallbackRole: 'user' | 'admin',
-) {
+): Promise<{
+  plan: 'free' | 'pro';
+  used24h: number;
+  limit24h: number | null;
+  remaining24h: number | null;
+  unlimited: boolean;
+}> {
   return withSupabaseOrLocal(
     async (sb) => {
-      const { data, error } = await sb.rpc('get_user_ai_quota', { p_user_id: userId });
-      if (!error && data) {
-        const q = data as { plan?: string; used24h?: number; limit24h?: number; remaining24h?: number };
-        return {
-          plan: q.plan || fallbackPlan,
-          used24h: Number(q.used24h || 0),
-          limit24h: Number(q.limit24h || 3),
-          remaining24h: Number(q.remaining24h ?? 3),
-        };
-      }
-
       const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const [{ data: profile, error: pErr }, { data: cfg }, { count }] = await Promise.all([
-        sb.from('user_profiles').select('plan, role').eq('id', userId).maybeSingle(),
-        sb.from('app_config').select('free_daily_ai_limit, pro_daily_ai_limit').eq('id', 'global').maybeSingle(),
+        sb.from('user_profiles').select('email, plan, role').eq('id', userId).maybeSingle(),
+        sb.from('app_config').select('free_daily_ai_limit').eq('id', 'global').maybeSingle(),
         sb.from('analyses').select('id', { count: 'exact', head: true }).eq('user_id', userId).gte('created_at', sinceIso),
       ]);
       if (pErr && isSupabaseFallbackError(pErr)) throw pErr;
 
       const role = profile?.role === 'admin' ? 'admin' : fallbackRole;
-      const plan = profile?.plan === 'pro' ? 'pro' : fallbackPlan;
-      const limit24h =
-        role === 'admin'
-          ? 500
-          : plan === 'pro'
-            ? Number(cfg?.pro_daily_ai_limit ?? 50)
-            : Number(cfg?.free_daily_ai_limit ?? 3);
+      const dbPlan = profile?.plan === 'pro' ? 'pro' : fallbackPlan;
+      const proCheck = profile?.email ? enrichPlanWithProRecord(String(profile.email), dbPlan) : { plan: dbPlan, isPro: dbPlan === 'pro' };
+      const unlimited = role === 'admin' || proCheck.isPro || fallbackPlan === 'pro';
+      const freeLimit = Number(cfg?.free_daily_ai_limit ?? 3);
       const used24h = Number(count || 0);
+
+      if (unlimited) {
+        return {
+          plan: 'pro' as const,
+          used24h,
+          limit24h: null,
+          remaining24h: null,
+          unlimited: true,
+        };
+      }
+
       return {
-        plan,
+        plan: 'free' as const,
         used24h,
-        limit24h,
-        remaining24h: Math.max(0, limit24h - used24h),
+        limit24h: freeLimit,
+        remaining24h: Math.max(0, freeLimit - used24h),
+        unlimited: false,
       };
     },
     () => {
       const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const profile = localStore.data.user_profiles.find((u) => u.id === userId);
       const role = profile?.role || fallbackRole;
-      const plan = profile?.plan || fallbackPlan;
-      const cfg = localStore.data.app_config;
-      const limit24h =
-        role === 'admin' ? 500 : plan === 'pro' ? cfg.pro_daily_ai_limit : cfg.free_daily_ai_limit;
+      const dbPlan = profile?.plan || fallbackPlan;
+      const proCheck = profile?.email ? enrichPlanWithProRecord(profile.email, dbPlan) : { plan: dbPlan, isPro: dbPlan === 'pro' };
+      const unlimited = role === 'admin' || proCheck.isPro || fallbackPlan === 'pro';
+      const freeLimit = localStore.data.app_config.free_daily_ai_limit || 3;
       const used24h = localStore.data.analyses.filter(
         (a) => a.user_id === userId && a.created_at >= sinceIso,
       ).length;
+
+      if (unlimited) {
+        return {
+          plan: 'pro' as const,
+          used24h,
+          limit24h: null,
+          remaining24h: null,
+          unlimited: true,
+        };
+      }
+
       return {
-        plan,
+        plan: 'free' as const,
         used24h,
-        limit24h,
-        remaining24h: Math.max(0, limit24h - used24h),
+        limit24h: freeLimit,
+        remaining24h: Math.max(0, freeLimit - used24h),
+        unlimited: false,
       };
     },
   );
@@ -1080,39 +1234,24 @@ export async function saveUserAiAnalysis(
   fallbackPlan: 'free' | 'pro',
   fallbackRole: 'user' | 'admin',
   report: AiAnalysisReport,
-) {
+): Promise<{
+  allowed: boolean;
+  used24h: number;
+  limit24h: number | null;
+  remaining24h: number | null;
+  unlimited: boolean;
+  resetsInMinutes?: number;
+}> {
   return withSupabaseOrLocal(
     async (sb) => {
-      const { data, error } = await sb.rpc('save_verified_user_ai_analysis', {
-        p_user_id: userId,
-        p_id: report.id,
-        p_symbol: report.symbol,
-        p_coin_name: report.coinName,
-        p_timeframe: report.timeframe,
-        p_analysis_type: report.analysisType,
-        p_verdict: report.verdict,
-        p_verified_price: report.verifiedPrice,
-        p_confidence_score: report.confidenceScore,
-        p_report: report,
-      });
-
-      if (!error && data) {
-        return data as {
-          allowed: boolean;
-          used24h: number;
-          limit24h: number;
-          remaining24h: number;
-          resetsInMinutes?: number;
-        };
-      }
-
       const quota = await getUserAiQuota(userId, fallbackPlan, fallbackRole);
-      if (quota.remaining24h <= 0) {
+      if (!quota.unlimited && (quota.remaining24h ?? 0) <= 0) {
         return {
           allowed: false,
           used24h: quota.used24h,
           limit24h: quota.limit24h,
           remaining24h: 0,
+          unlimited: false,
           resetsInMinutes: 60,
         };
       }
@@ -1139,27 +1278,19 @@ export async function saveUserAiAnalysis(
         allowed: true,
         used24h: nextUsed,
         limit24h: quota.limit24h,
-        remaining24h: Math.max(0, quota.limit24h - nextUsed),
+        remaining24h: quota.unlimited || quota.limit24h === null ? null : Math.max(0, quota.limit24h - nextUsed),
+        unlimited: quota.unlimited,
       };
     },
     async () => {
-      const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-      const profile = localStore.data.user_profiles.find((u) => u.id === userId);
-      const role = profile?.role || fallbackRole;
-      const plan = profile?.plan || fallbackPlan;
-      const cfg = localStore.data.app_config;
-      const limit24h =
-        role === 'admin' ? 500 : plan === 'pro' ? cfg.pro_daily_ai_limit : cfg.free_daily_ai_limit;
-      const used24h = localStore.data.analyses.filter(
-        (a) => a.user_id === userId && a.created_at >= sinceIso,
-      ).length;
-
-      if (used24h >= limit24h) {
+      const quota = await getUserAiQuota(userId, fallbackPlan, fallbackRole);
+      if (!quota.unlimited && (quota.remaining24h ?? 0) <= 0) {
         return {
           allowed: false,
-          used24h,
-          limit24h,
+          used24h: quota.used24h,
+          limit24h: quota.limit24h,
           remaining24h: 0,
+          unlimited: false,
           resetsInMinutes: 60,
         };
       }
@@ -1179,12 +1310,13 @@ export async function saveUserAiAnalysis(
       });
       localStore.save();
 
-      const nextUsed = used24h + 1;
+      const nextUsed = quota.used24h + 1;
       return {
         allowed: true,
         used24h: nextUsed,
-        limit24h,
-        remaining24h: Math.max(0, limit24h - nextUsed),
+        limit24h: quota.limit24h,
+        remaining24h: quota.unlimited || quota.limit24h === null ? null : Math.max(0, quota.limit24h - nextUsed),
+        unlimited: quota.unlimited,
       };
     },
   );
@@ -1214,6 +1346,7 @@ export async function getUserAiHistory(userId: string, limit: number): Promise<A
 }
 
 function mapSignalRow(sig: Record<string, unknown>, livePrice: number | null) {
+  const id = String(sig.id);
   const symbol = String(sig.symbol || '');
   const rawSource = String(sig.source || 'ADMIN').toUpperCase();
   const source: SignalSource =
@@ -1229,13 +1362,16 @@ function mapSignalRow(sig: Record<string, unknown>, livePrice: number | null) {
   const rawDirection = String(sig.direction || '').toUpperCase();
   const direction: SignalDirection =
     rawDirection === 'SHORT' || (rawDirection !== 'LONG' && stopLoss > entryHigh) ? 'SHORT' : 'LONG';
+  const rawTier = String(sig.access_tier || localStore.data.signal_tiers?.[id] || 'FREE').toUpperCase();
+  const accessTier: SignalAccessTier = rawTier === 'PRO' ? 'PRO' : 'FREE';
 
   return {
-    id: String(sig.id),
+    id,
     symbol,
     source,
     tradeType,
     direction,
+    accessTier,
     timeframe: String(sig.timeframe) as Timeframe,
     status: String(sig.status) as SignalStatus,
     entryLow,
@@ -1797,6 +1933,7 @@ export async function createAdminSignal(
     source: SignalSource;
     tradeType?: SignalTradeType;
     direction?: SignalDirection;
+    accessTier?: SignalAccessTier;
     timeframe: string;
     entryLow: number;
     entryHigh: number;
@@ -1818,6 +1955,11 @@ export async function createAdminSignal(
   const riskRewardRatio = risk > 0 ? Number((Math.abs(reward) / risk).toFixed(2)) : 1;
   const triggerPrice = livePrice ?? refEntry;
   const tradeType: SignalTradeType = d.tradeType || 'SPOT_BUY';
+  const accessTier: SignalAccessTier = d.accessTier === 'PRO' ? 'PRO' : 'FREE';
+
+  localStore.data.signal_tiers = localStore.data.signal_tiers || {};
+  localStore.data.signal_tiers[id] = accessTier;
+  localStore.save();
 
   return withSupabaseOrLocal(
     async (sb) => {
@@ -1860,7 +2002,7 @@ export async function createAdminSignal(
       });
 
       if (adminUid !== 'system_auto') {
-        await recordAdminAuditLog(adminUid, 'PUBLISH_SIGNAL', id, { symbol: d.symbol, source: d.source }, sb);
+        await recordAdminAuditLog(adminUid, 'PUBLISH_SIGNAL', id, { symbol: d.symbol, source: d.source, accessTier }, sb);
       }
       return {
         id,
@@ -1868,6 +2010,7 @@ export async function createAdminSignal(
         source: d.source,
         tradeType,
         direction,
+        accessTier,
         timeframe: d.timeframe as Timeframe,
         status: 'ACTIVE' as const,
         entryLow: d.entryLow,
@@ -1891,6 +2034,7 @@ export async function createAdminSignal(
         source: d.source,
         trade_type: tradeType,
         direction,
+        access_tier: accessTier,
         timeframe: d.timeframe,
         status: 'ACTIVE',
         entry_low: d.entryLow,
@@ -1918,7 +2062,7 @@ export async function createAdminSignal(
       });
       localStore.save();
       if (adminUid !== 'system_auto') {
-        await recordAdminAuditLog(adminUid, 'PUBLISH_SIGNAL', id, { symbol: d.symbol, source: d.source });
+        await recordAdminAuditLog(adminUid, 'PUBLISH_SIGNAL', id, { symbol: d.symbol, source: d.source, accessTier });
       }
 
       return {
@@ -1927,6 +2071,7 @@ export async function createAdminSignal(
         source: d.source,
         tradeType,
         direction,
+        accessTier,
         timeframe: d.timeframe as Timeframe,
         status: 'ACTIVE' as const,
         entryLow: d.entryLow,
@@ -1953,6 +2098,7 @@ export async function updateAdminSignal(
     symbol?: string;
     tradeType?: SignalTradeType;
     direction?: SignalDirection;
+    accessTier?: SignalAccessTier;
     timeframe?: string;
     entryLow?: number;
     entryHigh?: number;
@@ -1966,6 +2112,11 @@ export async function updateAdminSignal(
   getLivePriceFn: (symbol: string) => number | null,
 ) {
   const nowIso = new Date().toISOString();
+  if (patch.accessTier) {
+    localStore.data.signal_tiers = localStore.data.signal_tiers || {};
+    localStore.data.signal_tiers[signalId] = patch.accessTier;
+    localStore.save();
+  }
   return withSupabaseOrLocal(
     async (sb) => {
       const { data: existing, error: fetchErr } = await sb
@@ -2028,6 +2179,7 @@ export async function updateAdminSignal(
       if (patch.symbol) sig.symbol = patch.symbol;
       if (patch.tradeType) sig.trade_type = patch.tradeType;
       if (patch.direction) sig.direction = patch.direction;
+      if (patch.accessTier) sig.access_tier = patch.accessTier;
       if (patch.timeframe) sig.timeframe = patch.timeframe;
       if (patch.entryLow !== undefined) sig.entry_low = patch.entryLow;
       if (patch.entryHigh !== undefined) sig.entry_high = patch.entryHigh;
@@ -2430,3 +2582,301 @@ export async function exportAdminSnapshot(adminUid: string) {
     },
   );
 }
+
+function mapProSubRow(r: LocalProSubscriptionRow): ProSubscriptionRecord {
+  const active = isProRecordCurrentlyActive(r);
+  return {
+    id: r.id,
+    email: r.email,
+    clerkUserId: r.clerk_user_id || undefined,
+    isPro: active,
+    plan: active ? 'pro' : 'free',
+    cycle: r.cycle,
+    activatedBy: r.activated_by || undefined,
+    activatedAt: r.activated_at,
+    expiresAt: r.expires_at,
+    note: r.note || undefined,
+    updatedAt: r.updated_at,
+  };
+}
+
+function mapProReqRow(r: LocalProPaymentRequestRow): ProPaymentRequest {
+  return {
+    id: r.id,
+    email: r.email,
+    userId: r.user_id || undefined,
+    cycle: r.cycle,
+    amountUsd: r.amount_usd,
+    walletMethod: r.wallet_method,
+    paymentReference: r.payment_reference,
+    payerEmail: r.payer_email,
+    note: r.note || undefined,
+    status: r.status,
+    createdAt: r.created_at,
+    reviewedAt: r.reviewed_at || undefined,
+    reviewedBy: r.reviewed_by || undefined,
+  };
+}
+
+function computeCycleExpiresAt(cycle: ProPlanCycle, baseMs = Date.now()): string | null {
+  if (cycle === 'lifetime') return null;
+  const days = cycle === 'annual' ? 365 : Math.max(1, localStore.data.app_config.pro_duration_days || 30);
+  return new Date(baseMs + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+export async function listProSubscribersAndRequests(): Promise<{
+  subscribers: ProSubscriptionRecord[];
+  requests: ProPaymentRequest[];
+}> {
+  const subscribers = localStore.data.pro_subscriptions
+    .slice()
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    .map(mapProSubRow);
+  const requests = localStore.data.pro_payment_requests
+    .slice()
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .map(mapProReqRow);
+  return { subscribers, requests };
+}
+
+export async function getUserProStatus(email: string, uid?: string) {
+  const normEmail = email.trim().toLowerCase();
+  const subRow = localStore.data.pro_subscriptions.find((r) => r.email.toLowerCase() === normEmail);
+  const subscription = subRow ? mapProSubRow(subRow) : null;
+  const requests = localStore.data.pro_payment_requests
+    .filter((r) => r.email.toLowerCase() === normEmail || (uid && r.user_id === uid))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+    .slice(0, 10)
+    .map(mapProReqRow);
+  const isPro = Boolean(subscription?.isPro);
+  return {
+    isPro,
+    plan: isPro ? ('pro' as const) : ('free' as const),
+    cycle: subscription?.cycle,
+    expiresAt: subscription?.expiresAt ?? null,
+    subscription,
+    requests,
+  };
+}
+
+export async function submitProPaymentRequest(input: {
+  email: string;
+  userId?: string;
+  cycle: 'monthly' | 'annual';
+  walletMethod: string;
+  paymentReference: string;
+  payerEmail?: string;
+  note?: string;
+}): Promise<ProPaymentRequest> {
+  const normEmail = input.email.trim().toLowerCase();
+  const cfg = await getGlobalAppConfig();
+  const amountUsd = input.cycle === 'annual' ? cfg.proAnnualPriceUsd : cfg.proMonthlyPriceUsd;
+  const nowIso = new Date().toISOString();
+  const row: LocalProPaymentRequestRow = {
+    id: `proreq_${crypto.randomBytes(6).toString('hex')}`,
+    email: normEmail,
+    user_id: input.userId || null,
+    cycle: input.cycle,
+    amount_usd: amountUsd,
+    wallet_method: input.walletMethod.trim(),
+    payment_reference: input.paymentReference.trim(),
+    payer_email: (input.payerEmail || normEmail).trim().toLowerCase(),
+    note: (input.note || '').trim(),
+    status: 'PENDING',
+    created_at: nowIso,
+  };
+  localStore.data.pro_payment_requests.unshift(row);
+  if (localStore.data.pro_payment_requests.length > 200) {
+    localStore.data.pro_payment_requests.length = 200;
+  }
+  localStore.save();
+  return mapProReqRow(row);
+}
+
+async function syncUserPlanByEmailInDb(
+  email: string,
+  plan: 'free' | 'pro',
+  clerkUserId?: string,
+) {
+  const normEmail = email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const localProfile = localStore.data.user_profiles.find((u) => u.email.toLowerCase() === normEmail);
+  if (localProfile) {
+    localProfile.plan = plan;
+    if (clerkUserId && !localProfile.clerk_user_id) {
+      localProfile.clerk_user_id = clerkUserId;
+    }
+    localProfile.updated_at = nowIso;
+    localStore.save();
+  }
+
+  if (await isServerSupabaseOperational()) {
+    try {
+      const sb = getServerSupabaseClient();
+      const { data: targetRow } = await sb
+        .from('user_profiles')
+        .select('id, clerk_user_id')
+        .eq('email', normEmail)
+        .maybeSingle();
+      if (targetRow?.id) {
+        await sb
+          .from('user_profiles')
+          .update({ plan, updated_at: nowIso })
+          .eq('id', String(targetRow.id));
+        const proLimit = localStore.data.app_config.pro_daily_ai_limit || 50;
+        const freeLimit = localStore.data.app_config.free_daily_ai_limit || 3;
+        await sb.from('subscriptions').upsert(
+          {
+            user_id: String(targetRow.id),
+            plan,
+            status: 'active',
+            daily_ai_limit: plan === 'pro' ? proLimit : freeLimit,
+            updated_at: nowIso,
+          },
+          { onConflict: 'user_id' },
+        );
+      }
+    } catch {
+      // Ignore optional Supabase sync failure
+    }
+  }
+}
+
+export async function activateProByEmail(
+  adminUid: string,
+  input: { email: string; cycle: ProPlanCycle; note?: string; clerkUserId?: string },
+): Promise<ProSubscriptionRecord> {
+  const normEmail = input.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const expiresAt = computeCycleExpiresAt(input.cycle);
+  let row = localStore.data.pro_subscriptions.find((r) => r.email.toLowerCase() === normEmail);
+
+  if (row) {
+    row.is_pro = true;
+    row.plan = 'pro';
+    row.cycle = input.cycle;
+    row.activated_by = adminUid;
+    row.activated_at = nowIso;
+    row.expires_at = expiresAt;
+    if (input.clerkUserId) row.clerk_user_id = input.clerkUserId;
+    if (input.note !== undefined) row.note = input.note.trim();
+    row.updated_at = nowIso;
+  } else {
+    row = {
+      id: `pro_${crypto.randomBytes(6).toString('hex')}`,
+      email: normEmail,
+      clerk_user_id: input.clerkUserId || null,
+      is_pro: true,
+      plan: 'pro',
+      cycle: input.cycle,
+      activated_by: adminUid,
+      activated_at: nowIso,
+      expires_at: expiresAt,
+      note: (input.note || '').trim(),
+      updated_at: nowIso,
+    };
+    localStore.data.pro_subscriptions.unshift(row);
+  }
+
+  for (const reqRow of localStore.data.pro_payment_requests) {
+    if (reqRow.email.toLowerCase() === normEmail && reqRow.status === 'PENDING') {
+      reqRow.status = 'APPROVED';
+      reqRow.reviewed_at = nowIso;
+      reqRow.reviewed_by = adminUid;
+    }
+  }
+  localStore.save();
+
+  await syncUserPlanByEmailInDb(normEmail, 'pro', input.clerkUserId);
+
+  const localUser = localStore.data.user_profiles.find((u) => u.email.toLowerCase() === normEmail);
+  if (localUser) {
+    localStore.data.notifications.unshift({
+      id: `notif_pro_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      user_id: localUser.id,
+      type: 'SYSTEM',
+      title: 'تم تفعيل اشتراك Pro بنجاح',
+      message: `تم تفعيل باقة Pro (${input.cycle}) لحسابك (${normEmail}). يمكنك الآن الاستفادة من جميع مزايا Pro.`,
+      read: false,
+      created_at: nowIso,
+    });
+    localStore.save();
+  }
+
+  await recordAdminAuditLog(adminUid, 'ACTIVATE_PRO_EMAIL', normEmail, {
+    cycle: input.cycle,
+    expiresAt,
+  });
+
+  return mapProSubRow(row);
+}
+
+export async function renewProByEmail(
+  adminUid: string,
+  input: { email: string; cycle: ProPlanCycle },
+): Promise<ProSubscriptionRecord> {
+  const normEmail = input.email.trim().toLowerCase();
+  const existing = localStore.data.pro_subscriptions.find((r) => r.email.toLowerCase() === normEmail);
+  const nowMs = Date.now();
+  const baseMs =
+    existing?.expires_at && Date.parse(existing.expires_at) > nowMs
+      ? Date.parse(existing.expires_at)
+      : nowMs;
+  const expiresAt = computeCycleExpiresAt(input.cycle, baseMs);
+  const nowIso = new Date().toISOString();
+
+  if (existing) {
+    existing.is_pro = true;
+    existing.plan = 'pro';
+    existing.cycle = input.cycle;
+    existing.expires_at = expiresAt;
+    existing.updated_at = nowIso;
+    existing.activated_by = adminUid;
+    localStore.save();
+    await syncUserPlanByEmailInDb(normEmail, 'pro', existing.clerk_user_id || undefined);
+    await recordAdminAuditLog(adminUid, 'RENEW_PRO_EMAIL', normEmail, {
+      cycle: input.cycle,
+      expiresAt,
+    });
+    return mapProSubRow(existing);
+  }
+
+  return activateProByEmail(adminUid, { email: normEmail, cycle: input.cycle });
+}
+
+export async function deactivateProByEmail(
+  adminUid: string,
+  email: string,
+): Promise<ProSubscriptionRecord | null> {
+  const normEmail = email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const row = localStore.data.pro_subscriptions.find((r) => r.email.toLowerCase() === normEmail);
+
+  if (row) {
+    row.is_pro = false;
+    row.plan = 'free';
+    row.expires_at = nowIso;
+    row.updated_at = nowIso;
+    localStore.save();
+  }
+
+  await syncUserPlanByEmailInDb(normEmail, 'free', row?.clerk_user_id || undefined);
+  await recordAdminAuditLog(adminUid, 'DEACTIVATE_PRO_EMAIL', normEmail, {});
+
+  return row ? mapProSubRow(row) : null;
+}
+
+export async function rejectProPaymentRequest(
+  adminUid: string,
+  requestId: string,
+): Promise<ProPaymentRequest | null> {
+  const row = localStore.data.pro_payment_requests.find((r) => r.id === requestId);
+  if (!row) return null;
+  row.status = 'REJECTED';
+  row.reviewed_at = new Date().toISOString();
+  row.reviewed_by = adminUid;
+  localStore.save();
+  await recordAdminAuditLog(adminUid, 'REJECT_PRO_REQUEST', row.email, { requestId });
+  return mapProReqRow(row);
+}
+

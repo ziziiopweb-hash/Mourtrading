@@ -4,13 +4,16 @@ import { requireAdmin } from '../middleware/auth.ts';
 import {
   getClerkBackendClient,
   invalidateIdentityCache,
+  syncClerkProMetadataByEmail,
 } from '../services/clerkAuth.ts';
 import { binanceMarket } from '../services/binanceMarket.ts';
 import { monitorEngine } from '../services/monitorEngine.ts';
 import {
+  activateProByEmail,
   broadcastAdminAnnouncement,
   cancelAdminSignal,
   createAdminSignal,
+  deactivateProByEmail,
   deleteAdminSignal,
   exportAdminSnapshot,
   getAdminOverviewStats,
@@ -18,6 +21,9 @@ import {
   getGlobalAppConfig,
   listAdminAuditLogs,
   listAdminUsers,
+  listProSubscribersAndRequests,
+  rejectProPaymentRequest,
+  renewProByEmail,
   updateAdminSignal,
   updateAdminSignalStatus,
   updateAdminUser,
@@ -35,6 +41,7 @@ const createSignalSchema = z.object({
   symbol: z.string().trim().min(3).max(20).regex(/^[A-Za-z0-9]+$/).transform((s) => s.toUpperCase()),
   tradeType: z.enum(['SPOT_BUY', 'SPOT_SCALP', 'SPOT_SWING']).optional().default('SPOT_BUY'),
   direction: z.enum(['LONG', 'SHORT']).optional().default('LONG'),
+  accessTier: z.enum(['FREE', 'PRO']).optional().default('FREE'),
   timeframe: z.enum(['1m', '5m', '15m', '1h', '4h', '1d', '1w']),
   entryLow: z.number().positive(),
   entryHigh: z.number().positive().optional(),
@@ -50,6 +57,7 @@ const updateSignalSchema = z.object({
   symbol: z.string().trim().min(3).max(20).regex(/^[A-Za-z0-9]+$/).transform((s) => s.toUpperCase()).optional(),
   tradeType: z.enum(['SPOT_BUY', 'SPOT_SCALP', 'SPOT_SWING']).optional(),
   direction: z.enum(['LONG', 'SHORT']).optional(),
+  accessTier: z.enum(['FREE', 'PRO']).optional(),
   timeframe: z.enum(['1m', '5m', '15m', '1h', '4h', '1d', '1w']).optional(),
   entryLow: z.number().positive().optional(),
   entryHigh: z.number().positive().optional(),
@@ -84,6 +92,19 @@ const appConfigSchema = z.object({
   freeFeatures: z.array(z.string().max(120)).max(20),
   proFeatures: z.array(z.string().max(120)).max(20),
   announcement: z.string().max(500),
+  eWalletName: z.string().trim().max(160).optional(),
+  eWalletAddress: z.string().trim().max(240).optional(),
+  eWalletInstructions: z.string().trim().max(800).optional(),
+});
+
+const activateProSchema = z.object({
+  email: z.string().trim().email().max(180).transform((s) => s.toLowerCase()),
+  cycle: z.enum(['monthly', 'annual', 'lifetime']).optional().default('monthly'),
+  note: z.string().trim().max(300).optional(),
+});
+
+const emailOnlySchema = z.object({
+  email: z.string().trim().email().max(180).transform((s) => s.toLowerCase()),
 });
 
 router.get('/overview', async (_req, res) => {
@@ -128,6 +149,29 @@ router.patch('/users/:uid', async (req, res) => {
       return;
     }
 
+    if (parsed.data.plan && result.user?.email) {
+      if (parsed.data.plan === 'pro') {
+        const sub = await activateProByEmail(req.authUser!.uid, {
+          email: result.user.email,
+          cycle: 'monthly',
+          clerkUserId: result.clerkId,
+        });
+        await syncClerkProMetadataByEmail(result.user.email, {
+          isPro: true,
+          plan: 'pro',
+          cycle: sub.cycle,
+          expiresAt: sub.expiresAt,
+        });
+      } else {
+        await deactivateProByEmail(req.authUser!.uid, result.user.email);
+        await syncClerkProMetadataByEmail(result.user.email, {
+          isPro: false,
+          plan: 'free',
+          expiresAt: null,
+        });
+      }
+    }
+
     if (result.clerkId) {
       if (parsed.data.role) {
         await getClerkBackendClient()
@@ -146,6 +190,95 @@ router.patch('/users/:uid', async (req, res) => {
     res.json({ user: result.user });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update user' });
+  }
+});
+
+router.get('/pro-subscribers', async (_req, res) => {
+  try {
+    const data = await listProSubscribersAndRequests();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Pro subscribers' });
+  }
+});
+
+router.post('/pro-subscribers/activate', async (req, res) => {
+  const parsed = activateProSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Pro activation payload' });
+    return;
+  }
+  try {
+    const subscriber = await activateProByEmail(req.authUser!.uid, {
+      email: parsed.data.email,
+      cycle: parsed.data.cycle,
+      note: parsed.data.note,
+    });
+    const clerkSynced = await syncClerkProMetadataByEmail(parsed.data.email, {
+      isPro: true,
+      plan: 'pro',
+      cycle: subscriber.cycle,
+      expiresAt: subscriber.expiresAt,
+    });
+    res.status(201).json({ subscriber, clerkSynced });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to activate Pro plan' });
+  }
+});
+
+router.post('/pro-subscribers/renew', async (req, res) => {
+  const parsed = activateProSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Pro renewal payload' });
+    return;
+  }
+  try {
+    const subscriber = await renewProByEmail(req.authUser!.uid, {
+      email: parsed.data.email,
+      cycle: parsed.data.cycle,
+    });
+    const clerkSynced = await syncClerkProMetadataByEmail(parsed.data.email, {
+      isPro: true,
+      plan: 'pro',
+      cycle: subscriber.cycle,
+      expiresAt: subscriber.expiresAt,
+    });
+    res.json({ subscriber, clerkSynced });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to renew Pro plan' });
+  }
+});
+
+router.post('/pro-subscribers/deactivate', async (req, res) => {
+  const parsed = emailOnlySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid email' });
+    return;
+  }
+  try {
+    const subscriber = await deactivateProByEmail(req.authUser!.uid, parsed.data.email);
+    const clerkSynced = await syncClerkProMetadataByEmail(parsed.data.email, {
+      isPro: false,
+      plan: 'free',
+      expiresAt: null,
+    });
+    res.json({ ok: true, subscriber, clerkSynced });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to deactivate Pro plan' });
+  }
+});
+
+router.post('/pro-requests/:id/reject', async (req, res) => {
+  const reqId = String(req.params.id || '');
+  try {
+    const request = await rejectProPaymentRequest(req.authUser!.uid, reqId);
+    if (!request) {
+      res.status(404).json({ error: 'Payment request not found' });
+      return;
+    }
+    res.json({ request });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to reject request' });
   }
 });
 
@@ -196,6 +329,7 @@ router.post('/signals', async (req, res) => {
         symbol: d.symbol,
         tradeType: d.tradeType,
         direction,
+        accessTier: d.accessTier,
         timeframe: d.timeframe,
         entryLow,
         entryHigh,
