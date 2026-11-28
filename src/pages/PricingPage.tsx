@@ -21,6 +21,8 @@ import {
 } from '../lib/proService.ts';
 import type { AppConfig, ProPaymentRequest } from '../types/trading.ts';
 
+const BEP20_WALLET_ADDRESS = '0x36d0f5f076cacaf4ea65b5fb0b0cca92f2ab30de';
+
 export function PricingPage() {
   const { language, t, navigate, user, isPro, openClerkSignIn } = useApp();
   const isAr = language === 'ar';
@@ -31,7 +33,6 @@ export function PricingPage() {
 
   const [payerEmail, setPayerEmail] = useState('');
   const [walletMethod, setWalletMethod] = useState('Binance Pay (USDT)');
-  const [binancePayId, setBinancePayId] = useState('');
   const [paymentReference, setPaymentReference] = useState('');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -47,9 +48,6 @@ export function PricingPage() {
         setConfig(cfg);
         if (cfg.eWalletName) {
           setWalletMethod(cfg.eWalletName);
-        }
-        if (cfg.eWalletAddress) {
-          setBinancePayId((prev) => prev || cfg.eWalletAddress || '');
         }
       })
       .catch(() => {});
@@ -71,11 +69,9 @@ export function PricingPage() {
   const durationLabelEn = cycle === 'monthly' ? `${config.proDurationDays || 30} days` : '1 year';
 
   const handleCopyWallet = () => {
-    const idToCopy = binancePayId.trim();
-    if (!idToCopy) return;
-    navigator.clipboard?.writeText(idToCopy).catch(() => {});
+    navigator.clipboard?.writeText(BEP20_WALLET_ADDRESS).catch(() => {});
     setCopiedWallet(true);
-    window.setTimeout(() => setCopiedWallet(false), 2000);
+    window.setTimeout(() => setCopiedWallet(false), 2500);
   };
 
   const handleOpenCheckout = () => {
@@ -309,8 +305,8 @@ export function PricingPage() {
               <p className="text-xs text-slate-400 mt-1">
                 {config.eWalletInstructions ||
                   (isAr
-                    ? 'امسح رمز الاستجابة السريعة أو استخدم Binance Pay ID لإرسال 5 USDT، ثم أرسل تأكيد الدفع أدناه لتفعيل Pro لمدة 30 يوماً.'
-                    : 'Scan the QR code or use Binance Pay ID to send the plan amount, then confirm below for Pro activation.')}
+                    ? 'امسح رمز الاستجابة السريعة أو استخدم عنوان محفظة USDT (BEP-20) لإرسال 5 USDT، ثم أرسل تأكيد الدفع أدناه لتفعيل Pro لمدة 30 يوماً.'
+                    : 'Scan the QR code or use the USDT (BEP-20) wallet address to send the plan amount, then confirm below for Pro activation.')}
               </p>
             </div>
             <div className="px-3.5 py-1.5 rounded-xl bg-[#070A0F] border border-[#D4AF37]/40 text-xs font-mono-num text-[#E5C158] font-bold">
@@ -362,40 +358,42 @@ export function PricingPage() {
                 </span>
               </div>
 
-              {/* Alternative Binance Pay ID Input + Copy ID */}
-              <div className="p-3.5 rounded-xl bg-[#0D131F] border border-white/10 space-y-2">
-                <label className="block text-xs font-semibold text-slate-300">
+              {/* Fixed Read-Only USDT (BNB Smart Chain / BEP-20) Wallet Address */}
+              <div className="p-4 rounded-xl bg-[#0D131F] border border-[#D4AF37]/25 space-y-3">
+                <div className="text-xs font-bold text-[#F8FAFC]">
                   {isAr
-                    ? 'Binance Pay ID (خيار بديل في حال تعذّر مسح الرمز)'
-                    : 'Binance Pay ID (Alternative if scanning fails)'}
-                </label>
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <input
-                    type="text"
+                    ? 'أو الدفع عبر عنوان المحفظة (USDT - شبكة BNB Smart Chain / BEP-20)'
+                    : 'Or pay via Wallet Address (USDT - BNB Smart Chain / BEP-20)'}
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 p-2.5 rounded-xl bg-[#070A0F] border border-white/12">
+                  <div
                     dir="ltr"
-                    value={binancePayId}
-                    onChange={(e) => setBinancePayId(e.target.value)}
-                    placeholder={isAr ? 'Binance Pay ID' : 'Binance Pay ID'}
-                    aria-label="Binance Pay ID"
-                    className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#070A0F] border border-white/15 text-xs font-mono-num text-[#F8FAFC]"
-                  />
+                    className="flex-1 text-xs font-mono-num text-[#F8FAFC] select-all break-all px-1.5 py-1"
+                  >
+                    {BEP20_WALLET_ADDRESS}
+                  </div>
                   <button
                     type="button"
                     onClick={handleCopyWallet}
-                    disabled={!binancePayId.trim()}
-                    className="min-h-[40px] px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 border border-white/15 text-xs font-bold text-[#E5C158] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    className="min-h-[38px] px-4 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-xs font-bold text-[#E5C158] inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    <span>
-                      {copiedWallet
-                        ? isAr
-                          ? 'تم النسخ'
-                          : 'Copied'
-                        : isAr
-                          ? 'نسخ المعرّف (Copy ID)'
-                          : 'Copy ID'}
-                    </span>
+                    <span>{isAr ? 'نسخ العنوان' : 'Copy Address'}</span>
                   </button>
+                </div>
+
+                {copiedWallet && (
+                  <div className="px-3 py-2 rounded-lg bg-[#10B981]/12 border border-[#10B981]/35 text-xs font-semibold text-[#10B981] flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{isAr ? 'تم نسخ العنوان بنجاح' : 'Address copied successfully'}</span>
+                  </div>
+                )}
+
+                <div className="px-3 py-2.5 rounded-lg bg-amber-500/10 border border-amber-500/35 text-[11px] sm:text-xs font-medium text-amber-300 leading-relaxed">
+                  {isAr
+                    ? `تنبيه: يرجى الإرسال عبر شبكة BNB Smart Chain (BEP-20) وبعملة USDT فقط (المبلغ: ${priceDisplay} USDT) لضمان وصول الدفعة.`
+                    : `Notice: Please send only USDT via the BNB Smart Chain (BEP-20) network (Amount: ${priceDisplay} USDT) to ensure delivery.`}
                 </div>
               </div>
             </div>
