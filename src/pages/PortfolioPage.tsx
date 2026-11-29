@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Briefcase, Info, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatPercent, formatPrice, formatTimestamp, formatUsd } from '../lib/formatters.ts';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import type { PortfolioHolding, PortfolioTransaction } from '../types/trading.ts';
@@ -64,35 +63,11 @@ export function PortfolioPage() {
 
   useEffect(() => {
     if (!user) return;
-    setLoading(true);
-    apiFetch<{
-      portfolio: { usdtBalance: number; holdings: PortfolioHolding[] };
-      transactions: PortfolioTransaction[];
-    }>('/api/user/portfolio')
-      .then((res) => {
-        const nextUsdt = res.portfolio?.usdtBalance ?? 0;
-        const nextHoldings = res.portfolio?.holdings ?? [];
-        const nextTx = res.transactions ?? [];
-        setUsdtBalance(nextUsdt);
-        setHoldings(nextHoldings);
-        setTransactions(nextTx);
-        writeLocalPortfolio(user.uid, {
-          usdtBalance: nextUsdt,
-          holdings: nextHoldings,
-          transactions: nextTx,
-        });
-      })
-      .catch((err) => {
-        if (isEndpointUnavailableError(err)) {
-          const local = readLocalPortfolio(user.uid);
-          setUsdtBalance(local.usdtBalance);
-          setHoldings(local.holdings);
-          setTransactions(local.transactions);
-        } else {
-          setError(err instanceof Error ? err.message : 'Failed to load portfolio');
-        }
-      })
-      .finally(() => setLoading(false));
+    const local = readLocalPortfolio(user.uid);
+    setUsdtBalance(local.usdtBalance);
+    setHoldings(local.holdings);
+    setTransactions(local.transactions);
+    setLoading(false);
   }, [user]);
 
   const persistPortfolio = async (nextUsdt: number, nextHoldings: PortfolioHolding[], nextTx = transactions) => {
@@ -107,25 +82,7 @@ export function PortfolioPage() {
       holdings: nextHoldings,
       transactions: nextTx,
     });
-    try {
-      await apiFetch('/api/user/portfolio', {
-        method: 'PUT',
-        body: JSON.stringify({
-          usdtBalance: nextUsdt,
-          holdings: nextHoldings.map((h) => ({
-            symbol: h.symbol,
-            quantity: h.quantity,
-            avgBuyPrice: h.avgBuyPrice,
-          })),
-        }),
-      });
-    } catch (err) {
-      if (!isEndpointUnavailableError(err)) {
-        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Save failed');
-      }
-    } finally {
-      setSaving(false);
-    }
+    setSaving(false);
   };
 
   const handleAddTransactionAndHolding = async (e: React.FormEvent) => {
@@ -175,51 +132,20 @@ export function PortfolioPage() {
     }
 
     setHoldings(nextHoldings);
-    await persistPortfolio(usdtBalance, nextHoldings);
 
-    try {
-      const txRes = await apiFetch<{ transaction: PortfolioTransaction }>('/api/user/portfolio/transactions', {
-        method: 'POST',
-        body: JSON.stringify({
-          asset: cleanAsset,
-          side: sideInput,
-          quantity: qty,
-          priceUsdt: price,
-          note: noteInput.trim(),
-        }),
-      });
-      setTransactions((prev) => {
-        const nextTx = [txRes.transaction, ...prev];
-        writeLocalPortfolio(user.uid, {
-          usdtBalance,
-          holdings: nextHoldings,
-          transactions: nextTx,
-        });
-        return nextTx;
-      });
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        const localTx: PortfolioTransaction = {
-          id: `tx_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-          userId: user.uid,
-          asset: cleanAsset,
-          side: sideInput,
-          quantity: qty,
-          priceUsdt: price,
-          note: noteInput.trim() || undefined,
-          executedAt: nowIso,
-        };
-        setTransactions((prev) => {
-          const nextTx = [localTx, ...prev];
-          writeLocalPortfolio(user.uid, {
-            usdtBalance,
-            holdings: nextHoldings,
-            transactions: nextTx,
-          });
-          return nextTx;
-        });
-      }
-    }
+    const localTx: PortfolioTransaction = {
+      id: `tx_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      userId: user.uid,
+      asset: cleanAsset,
+      side: sideInput,
+      quantity: qty,
+      priceUsdt: price,
+      note: noteInput.trim() || undefined,
+      executedAt: nowIso,
+    };
+    const nextTx = [localTx, ...transactions];
+    setTransactions(nextTx);
+    await persistPortfolio(usdtBalance, nextHoldings, nextTx);
 
     setQtyInput('');
     setAvgPriceInput('');

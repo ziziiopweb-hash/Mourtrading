@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BellPlus, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import type { PriceAlert } from '../types/trading.ts';
@@ -45,17 +44,7 @@ export function AlertsPage() {
 
   useEffect(() => {
     if (!user) return;
-    apiFetch<{ alerts: PriceAlert[] }>('/api/user/alerts')
-      .then((res) => {
-        const list = res.alerts || [];
-        setAlerts(list);
-        writeLocalAlerts(user.uid, list);
-      })
-      .catch((err) => {
-        if (isEndpointUnavailableError(err)) {
-          setAlerts(readLocalAlerts(user.uid));
-        }
-      });
+    setAlerts(readLocalAlerts(user.uid));
   }, [user]);
 
   // Client-side live trigger evaluation for locally persisted alerts
@@ -106,74 +95,44 @@ export function AlertsPage() {
 
     setLoading(true);
     try {
-      const res = await apiFetch<{ alert: PriceAlert }>('/api/user/alerts', {
-        method: 'POST',
-        body: JSON.stringify({
-          symbol: cleanSymbol,
-          condition,
-          targetPrice: numTarget,
-          targetPriceUpper: numUpper,
-          emailNotify: false,
-        }),
-      });
-      setAlerts((prev) => {
-        const next = [res.alert, ...prev];
-        writeLocalAlerts(user.uid, next);
-        return next;
-      });
+      const existing = readLocalAlerts(user.uid);
+      const dup = existing.some(
+        (a) =>
+          a.status === 'ACTIVE' &&
+          a.symbol === cleanSymbol &&
+          a.condition === condition &&
+          a.targetPrice === numTarget,
+      );
+      if (dup) {
+        setError(
+          isAr
+            ? 'يوجد تنبيه نشط مطابق مسجل مسبقاً لهذا السعر.'
+            : 'An identical active alert already exists for this price.',
+        );
+        return;
+      }
+      const localAlert: PriceAlert = {
+        id: `al_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        userId: user.uid,
+        symbol: cleanSymbol,
+        condition,
+        targetPrice: numTarget,
+        targetPriceUpper: numUpper,
+        emailNotify: false,
+        status: 'ACTIVE',
+        createdAt: new Date().toISOString(),
+      };
+      const next = [localAlert, ...existing];
+      writeLocalAlerts(user.uid, next);
+      setAlerts(next);
       setTargetPrice('');
       setTargetPriceUpper('');
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        const existing = readLocalAlerts(user.uid);
-        const dup = existing.some(
-          (a) =>
-            a.status === 'ACTIVE' &&
-            a.symbol === cleanSymbol &&
-            a.condition === condition &&
-            a.targetPrice === numTarget,
-        );
-        if (dup) {
-          setError(
-            isAr
-              ? 'يوجد تنبيه نشط مطابق مسجل مسبقاً لهذا السعر.'
-              : 'An identical active alert already exists for this price.',
-          );
-          setLoading(false);
-          return;
-        }
-        const localAlert: PriceAlert = {
-          id: `al_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-          userId: user.uid,
-          symbol: cleanSymbol,
-          condition,
-          targetPrice: numTarget,
-          targetPriceUpper: numUpper,
-          emailNotify: false,
-          status: 'ACTIVE',
-          createdAt: new Date().toISOString(),
-        };
-        const next = [localAlert, ...existing];
-        writeLocalAlerts(user.uid, next);
-        setAlerts(next);
-        setTargetPrice('');
-        setTargetPriceUpper('');
-      } else {
-        setError(err instanceof ApiError || err instanceof Error ? err.message : 'Failed to create alert');
-      }
     } finally {
       setLoading(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    try {
-      await apiFetch(`/api/user/alerts/${id}`, { method: 'DELETE' });
-    } catch (err) {
-      if (!isEndpointUnavailableError(err)) {
-        return;
-      }
-    }
     setAlerts((prev) => {
       const next = prev.filter((a) => a.id !== id);
       if (user) writeLocalAlerts(user.uid, next);

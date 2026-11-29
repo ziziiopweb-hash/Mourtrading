@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { roundSignalPrice } from '../lib/autoSignalScanner.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
@@ -47,7 +48,7 @@ export function SignalsAdminManager({
   const isAr = language === 'ar';
 
   const hasAdminMetadata = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
   const [activeTab, setActiveTab] = useState<'MANUAL' | 'AUTO'>('MANUAL');
 
@@ -583,8 +584,8 @@ export function SignalsAdminManager({
                   ? 'جاري النشر...'
                   : 'Publishing...'
                 : isAr
-                  ? 'نشر التوصية'
-                  : 'Publish Signal'}
+                  ? 'نشر الصفقة الآن'
+                  : 'Publish Signal Now'}
             </span>
           </button>
         </form>
@@ -752,7 +753,7 @@ export function SignalEditModal({
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
   const hasAdminMetadata = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
 
   const [symbol, setSymbol] = useState('');
@@ -1055,7 +1056,7 @@ export function AdminSignalRowActions({
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
   const hasAdminMetadata = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
 
   const [confirmDelete, setConfirmDelete] = useState(false);

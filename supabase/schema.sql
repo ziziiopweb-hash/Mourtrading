@@ -88,7 +88,10 @@ CREATE INDEX IF NOT EXISTS idx_analyses_user_created ON public.analyses(user_id,
 CREATE TABLE IF NOT EXISTS public.signals (
   id text PRIMARY KEY,
   symbol text NOT NULL,
-  source text NOT NULL CHECK (source IN ('ADMIN', 'AI')),
+  source text NOT NULL CHECK (source IN ('ADMIN', 'AUTO', 'AI')),
+  trade_type text NOT NULL DEFAULT 'SPOT_BUY',
+  direction text NOT NULL DEFAULT 'LONG',
+  access_tier text NOT NULL DEFAULT 'FREE',
   timeframe text NOT NULL CHECK (timeframe IN ('1m', '5m', '15m', '1h', '4h', '1d', '1w')),
   status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'STOP_LOSS_HIT', 'CANCELLED')),
   entry_low numeric NOT NULL CHECK (entry_low > 0),
@@ -100,12 +103,22 @@ CREATE TABLE IF NOT EXISTS public.signals (
   risk_reward_ratio numeric NOT NULL,
   entry_reference_price numeric,
   actual_result_percent numeric,
+  close_price numeric,
+  closed_at timestamptz,
   ambiguity_note text,
-  explanation text NOT NULL,
-  created_by uuid,
+  explanation text NOT NULL DEFAULT '',
+  created_by text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.signals DROP CONSTRAINT IF EXISTS signals_source_check;
+ALTER TABLE public.signals ADD CONSTRAINT signals_source_check CHECK (source IN ('ADMIN', 'AUTO', 'AI'));
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS trade_type text NOT NULL DEFAULT 'SPOT_BUY';
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS direction text NOT NULL DEFAULT 'LONG';
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS access_tier text NOT NULL DEFAULT 'FREE';
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS close_price numeric;
+ALTER TABLE public.signals ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 
 CREATE INDEX IF NOT EXISTS idx_signals_status_created ON public.signals(status, created_at DESC);
 
@@ -177,6 +190,39 @@ CREATE TABLE IF NOT EXISTS public.subscriptions (
   daily_ai_limit integer NOT NULL DEFAULT 3,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS public.pro_requests (
+  id text PRIMARY KEY,
+  email text NOT NULL,
+  payer_email text,
+  cycle text NOT NULL DEFAULT 'monthly' CHECK (cycle IN ('monthly', 'annual')),
+  amount_usd numeric NOT NULL DEFAULT 5,
+  wallet_method text NOT NULL DEFAULT 'Binance Pay',
+  payment_reference text NOT NULL,
+  note text,
+  status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+  reviewed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pro_requests_email ON public.pro_requests (lower(email), created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pro_requests_status ON public.pro_requests (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.pro_subscriptions (
+  id text PRIMARY KEY,
+  email text UNIQUE NOT NULL,
+  is_pro boolean NOT NULL DEFAULT true,
+  plan text NOT NULL DEFAULT 'pro' CHECK (plan IN ('free', 'pro')),
+  cycle text NOT NULL DEFAULT 'monthly' CHECK (cycle IN ('monthly', 'annual', 'lifetime')),
+  activated_by text NOT NULL DEFAULT 'admin',
+  activated_at timestamptz NOT NULL DEFAULT now(),
+  expires_at timestamptz,
+  note text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pro_subscriptions_email ON public.pro_subscriptions (lower(email));
 
 CREATE TABLE IF NOT EXISTS public.app_config (
   id text PRIMARY KEY DEFAULT 'global',
@@ -410,29 +456,30 @@ DROP POLICY IF EXISTS "analyses_insert_own" ON public.analyses;
 CREATE POLICY "analyses_insert_own" ON public.analyses
   FOR INSERT WITH CHECK (auth.uid() = user_id);
 
+ALTER TABLE public.pro_requests ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pro_subscriptions ENABLE ROW LEVEL SECURITY;
+
 DROP POLICY IF EXISTS "signals_select_all" ON public.signals;
-CREATE POLICY "signals_select_all" ON public.signals
-  FOR SELECT USING (true);
-
 DROP POLICY IF EXISTS "signals_admin_insert" ON public.signals;
-CREATE POLICY "signals_admin_insert" ON public.signals
-  FOR INSERT WITH CHECK (public.is_admin());
-
 DROP POLICY IF EXISTS "signals_admin_update" ON public.signals;
-CREATE POLICY "signals_admin_update" ON public.signals
-  FOR UPDATE USING (public.is_admin()) WITH CHECK (public.is_admin());
-
 DROP POLICY IF EXISTS "signals_admin_delete" ON public.signals;
-CREATE POLICY "signals_admin_delete" ON public.signals
-  FOR DELETE USING (public.is_admin());
+DROP POLICY IF EXISTS "signals_shared_all" ON public.signals;
+CREATE POLICY "signals_shared_all" ON public.signals
+  FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "signal_events_select_all" ON public.signal_events;
-CREATE POLICY "signal_events_select_all" ON public.signal_events
-  FOR SELECT USING (true);
-
 DROP POLICY IF EXISTS "signal_events_admin_write" ON public.signal_events;
-CREATE POLICY "signal_events_admin_write" ON public.signal_events
-  FOR ALL USING (public.is_admin()) WITH CHECK (public.is_admin());
+DROP POLICY IF EXISTS "signal_events_shared_all" ON public.signal_events;
+CREATE POLICY "signal_events_shared_all" ON public.signal_events
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "pro_requests_shared_all" ON public.pro_requests;
+CREATE POLICY "pro_requests_shared_all" ON public.pro_requests
+  FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "pro_subscriptions_shared_all" ON public.pro_subscriptions;
+CREATE POLICY "pro_subscriptions_shared_all" ON public.pro_subscriptions
+  FOR ALL USING (true) WITH CHECK (true);
 
 DROP POLICY IF EXISTS "portfolios_owner_all" ON public.portfolios;
 CREATE POLICY "portfolios_owner_all" ON public.portfolios
@@ -485,3 +532,34 @@ CREATE POLICY "auth_failures_admin_only" ON public.auth_failure_logs
 DROP POLICY IF EXISTS "auth_failures_insert_any" ON public.auth_failure_logs;
 CREATE POLICY "auth_failures_insert_any" ON public.auth_failure_logs
   FOR INSERT WITH CHECK (true);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'signals'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.signals;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'signal_events'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.signal_events;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'pro_requests'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.pro_requests;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'pro_subscriptions'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.pro_subscriptions;
+  END IF;
+END $$;

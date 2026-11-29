@@ -1,36 +1,37 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useUser } from '@clerk/react';
 import { Bot, Briefcase, Calculator, CheckCircle2, Signal, Star, TrendingDown, TrendingUp } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { apiFetch } from '../lib/api.ts';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatPercent, formatPrice } from '../lib/formatters.ts';
 import { AdminQuickHub } from '../components/AdminQuickHub.tsx';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';
-import { fetchAllSignals } from '../lib/signalsService.ts';
+import { fetchAllSignals, subscribeToSignalsRealtime } from '../lib/signalsService.ts';
 import type { TradingSignal } from '../types/trading.ts';
 
 export function DashboardPage() {
-  const { language, t, navigate, user, tickers, watchlist, readiness } = useApp();
+  const { language, t, navigate, user, isPro, tickers, watchlist, readiness } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
-  const isAdmin = Boolean(isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin');
+  const isAdmin = Boolean(isLoaded && isAdminClerkUser(clerkUser, isSignedIn));
   const isAr = language === 'ar';
 
-  const [quota, setQuota] = useState<{ used24h: number; limit24h: number; remaining24h: number } | null>(null);
   const [signals, setSignals] = useState<TradingSignal[]>([]);
 
-  useEffect(() => {
+  const loadSignals = useCallback(() => {
     fetchAllSignals()
       .then((res) =>
         setSignals((res.signals || []).filter((s) => s.status === 'ACTIVE').slice(0, 4)),
       )
       .catch(() => {});
+  }, []);
 
-    if (user) {
-      apiFetch<{ used24h: number; limit24h: number; remaining24h: number }>('/api/ai/quota')
-        .then(setQuota)
-        .catch(() => {});
-    }
-  }, [user]);
+  useEffect(() => {
+    loadSignals();
+    const unsub = subscribeToSignalsRealtime(loadSignals);
+    return () => {
+      unsub();
+    };
+  }, [loadSignals]);
 
   const watchlistTickers = watchlist
     .map((sym) => tickers.find((tk) => tk.symbol === sym))
@@ -99,7 +100,7 @@ export function DashboardPage() {
         <div className="bg-[#0D131F] border border-white/10 rounded-xl p-4">
           <div className="text-xs text-slate-400">{t.ai.quotaLabel}</div>
           <div className="text-2xl font-bold font-mono-num text-[#E5C158] mt-1">
-            {quota ? `${quota.remaining24h} / ${quota.limit24h}` : '3 / 24h'}
+            {isPro || isAdmin ? (isAr ? 'غير محدود' : 'Unlimited') : '3 / 24h'}
           </div>
           <div className="text-[11px] text-slate-400 mt-1">
             {user ? user.plan.toUpperCase() : 'FREE PLAN'}
@@ -133,7 +134,7 @@ export function DashboardPage() {
       </div>
 
       {/* Admin Only Signals & Pro Requests Quick Hub */}
-      {isAdmin && <AdminQuickHub initialTab="SIGNALS" />}
+      {isAdmin && <AdminQuickHub initialTab="ALL" />}
 
       {/* Watchlist Movers + Active Signals */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

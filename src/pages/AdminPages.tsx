@@ -20,7 +20,7 @@ import {
   SignalsAdminManager,
 } from '../components/SignalsAdminManager.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
-import { apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
   adminActivateProByEmail,
@@ -28,22 +28,25 @@ import {
   adminRenewProByEmail,
   fetchAdminProSubscribers,
   fetchPlansConfig,
+  subscribeToProRealtime,
 } from '../lib/proService.ts';
-import { fetchAllSignals, type SignalWithLive } from '../lib/signalsService.ts';
+import {
+  fetchAllSignals,
+  subscribeToSignalsRealtime,
+  type SignalWithLive,
+} from '../lib/signalsService.ts';
+import { supabase } from '../lib/supabase.ts';
 import type {
-  AppConfig,
   ProPaymentRequest,
   ProPlanCycle,
   ProSubscriptionRecord,
-  UserProfile,
+  SignalEvent,
 } from '../types/trading.ts';
 
 function AdminGuard({ children }: { children: React.ReactNode }) {
   const { language, navigate } = useApp();
   const { user: clerkUser, isLoaded: clerkLoaded, isSignedIn } = useUser();
-  const hasAdminRole = Boolean(
-    clerkLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
-  );
+  const hasAdminRole = Boolean(clerkLoaded && isAdminClerkUser(clerkUser, isSignedIn));
 
   useEffect(() => {
     if (clerkLoaded && !hasAdminRole) {
@@ -69,31 +72,15 @@ function AdminGuard({ children }: { children: React.ReactNode }) {
 }
 
 export function AdminDashboardPage() {
-  const { language, t, navigate } = useApp();
+  const { language, t, navigate, wsConnected, tickers } = useApp();
   const isAr = language === 'ar';
 
-  const [data, setData] = useState<{
-    stats: {
-      totalUsers: number;
-      activeUsers: number;
-      activeLast24h: number;
-      newRegistrations7d: number;
-      aiAnalyses24h: number;
-      aiAnalyses30d: number;
-      failedAuthAttemptsRecent: number;
-      totalSignals: number;
-    };
-    apiHealth: {
-      binance: { ok: boolean; wsConnected: boolean; pairCount: number };
-      geminiConfigured: boolean;
-      checkedAt: string;
-    };
-    recentAuthFailures: Array<{ emailHash?: string; reason?: string; ip?: string; createdAt?: string }>;
-  } | null>(null);
-  const [auditLogs, setAuditLogs] = useState<Array<{ id: string; adminUid: string; action: string; targetId: string; createdAt: string }>>([]);
+  const [signals, setSignals] = useState<SignalWithLive[]>([]);
+  const [signalEvents, setSignalEvents] = useState<SignalEvent[]>([]);
   const [activeTab, setActiveTab] = useState<'requests' | 'overview'>('requests');
   const [proRequests, setProRequests] = useState<ProPaymentRequest[]>([]);
   const [proSubscribers, setProSubscribers] = useState<ProSubscriptionRecord[]>([]);
+  const [supabaseConnected, setSupabaseConnected] = useState(false);
   const [proLoading, setProLoading] = useState(false);
   const [proNotice, setProNotice] = useState<string | null>(null);
   const [proError, setProError] = useState<string | null>(null);
@@ -104,50 +91,61 @@ export function AdminDashboardPage() {
       .then((res) => {
         setProRequests(res.requests);
         setProSubscribers(res.subscribers);
+        setSupabaseConnected(res.supabaseConnected);
       })
       .catch(() => {})
       .finally(() => setProLoading(false));
   };
 
-  useEffect(() => {
-    apiFetch<NonNullable<typeof data>>('/api/admin/overview').then(setData).catch(() => {});
-    apiFetch<{ logs: typeof auditLogs }>('/api/admin/audit-logs')
-      .then((res) => setAuditLogs(res.logs || []))
+  const loadSignalsOverview = () => {
+    fetchAllSignals()
+      .then((res) => {
+        setSignals(res.signals);
+        setSignalEvents(res.events);
+      })
       .catch(() => {});
+  };
+
+  useEffect(() => {
     loadProOverview();
+    loadSignalsOverview();
+    const unsubPro = subscribeToProRealtime(loadProOverview);
+    const unsubSig = subscribeToSignalsRealtime(loadSignalsOverview);
+    return () => {
+      unsubPro();
+      unsubSig();
+    };
   }, []);
 
   const pendingRequestsCount = proRequests.filter((r) => r.status === 'PENDING').length;
+  const activeProCount = proSubscribers.filter((s) => s.isPro).length;
+  const activeSignalsCount = signals.filter(
+    (s) => s.status === 'ACTIVE' || s.status === 'TP1_HIT' || s.status === 'TP2_HIT',
+  ).length;
 
-  const handleExport = async () => {
-    try {
-      const res = await apiFetch<Record<string, unknown>>('/api/admin/export');
-      const blob = new Blob([JSON.stringify(res, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        const localExport = {
-          exportedAt: new Date().toISOString(),
-          mode: 'local_fallback',
-          proRequests,
-          proSubscribers,
-        };
-        const blob = new Blob([JSON.stringify(localExport, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-      } else {
-        setProError(err instanceof Error ? err.message : 'Export failed');
-      }
-    }
+  const handleExport = () => {
+    const report = {
+      exportedAt: new Date().toISOString(),
+      source: supabaseConnected ? 'supabase' : 'local_cache',
+      stats: {
+        totalSignals: signals.length,
+        activeSignals: activeSignalsCount,
+        totalProRequests: proRequests.length,
+        pendingProRequests: pendingRequestsCount,
+        activeProSubscribers: activeProCount,
+      },
+      proRequests,
+      proSubscribers,
+      signals,
+      signalEvents,
+    };
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mourtrading-report-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -266,59 +264,80 @@ export function AdminDashboardPage() {
             </div>
           </div>
         ) : (
-          data && (
-            <>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono-num">
-                {[
-                  { label: isAr ? 'إجمالي الحسابات' : 'Total Accounts', val: data.stats.totalUsers },
-                  { label: isAr ? 'المستخدمون النشطون' : 'Active Users', val: data.stats.activeUsers },
-                  { label: isAr ? 'تسجيلات جديدة (7 أيام)' : 'New Users (7d)', val: data.stats.newRegistrations7d },
-                  { label: isAr ? 'تحليلات AI (24س / 30ي)' : 'AI Usage (24h / 30d)', val: `${data.stats.aiAnalyses24h} / ${data.stats.aiAnalyses30d}` },
-                  { label: isAr ? 'طلبات Pro قيد المراجعة' : 'Pending Pro Requests', val: pendingRequestsCount },
-                  { label: isAr ? 'إجمالي الإشارات' : 'Total Signals', val: data.stats.totalSignals },
-                  { label: 'Binance WS', val: data.apiHealth.binance.wsConnected ? 'CONNECTED' : 'RECONNECTING' },
-                  { label: 'Gemini AI', val: data.apiHealth.geminiConfigured ? 'READY' : 'OFF' },
-                ].map((kpi, i) => (
-                  <div key={i} className="bg-[#0D131F] border border-white/10 rounded-xl p-4">
-                    <div className="text-xs text-slate-400">{kpi.label}</div>
-                    <div className="text-xl font-bold text-[#F8FAFC] mt-1">{kpi.val}</div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
-                  <h2 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-[#D4AF37]" />
-                    <span>{isAr ? 'سجل التدقيق الإداري' : 'Administrator Audit Trail'}</span>
-                  </h2>
-                  <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
-                    {auditLogs.map((log) => (
-                      <div key={log.id} className="py-2 flex justify-between gap-3">
-                        <span className="text-[#E5C158]">{log.action}</span>
-                        <span className="text-slate-400 truncate">{log.targetId}</span>
-                        <span className="text-slate-500">{formatTimestamp(log.createdAt, language)}</span>
-                      </div>
-                    ))}
-                  </div>
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono-num">
+              {[
+                { label: isAr ? 'حالة قاعدة البيانات' : 'Supabase Sync', val: supabaseConnected ? 'ONLINE' : 'LOCAL' },
+                { label: isAr ? 'مشتركو Pro النشطون' : 'Active Pro Subs', val: activeProCount },
+                { label: isAr ? 'طلبات Pro قيد المراجعة' : 'Pending Pro Requests', val: pendingRequestsCount },
+                { label: isAr ? 'إجمالي طلبات الدفع' : 'Total Pro Requests', val: proRequests.length },
+                { label: isAr ? 'الصفقات النشطة' : 'Active Signals', val: activeSignalsCount },
+                { label: isAr ? 'إجمالي الإشارات' : 'Total Signals', val: signals.length },
+                { label: 'Binance Feed', val: wsConnected ? 'CONNECTED' : 'SYNCING' },
+                { label: isAr ? 'الأزواج المباشرة' : 'Live Market Pairs', val: tickers.length },
+              ].map((kpi, i) => (
+                <div key={i} className="bg-[#0D131F] border border-white/10 rounded-xl p-4">
+                  <div className="text-xs text-slate-400">{kpi.label}</div>
+                  <div className="text-xl font-bold text-[#F8FAFC] mt-1">{kpi.val}</div>
                 </div>
+              ))}
+            </div>
 
-                <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
-                  <h2 className="text-sm font-bold text-[#F8FAFC]">
-                    {isAr ? 'محاولات المصادقة الفاشلة الأخيرة' : 'Recent Failed Auth Attempts'}
-                  </h2>
-                  <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
-                    {data.recentAuthFailures.map((f, idx) => (
-                      <div key={idx} className="py-2 flex justify-between gap-2">
-                        <span className="text-[#EF4444] truncate">{f.reason}</span>
-                        <span className="text-slate-500 shrink-0">{formatTimestamp(f.createdAt, language)}</span>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
+                <h2 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#D4AF37]" />
+                  <span>{isAr ? 'أحدث أحداث الإشارات (Realtime)' : 'Recent Signal Events'}</span>
+                </h2>
+                <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
+                  {signalEvents.length === 0 ? (
+                    <div className="py-4 text-slate-500 text-center">
+                      {isAr ? 'لا توجد أحداث إشارات مسجلة بعد.' : 'No signal events recorded yet.'}
+                    </div>
+                  ) : (
+                    signalEvents.slice(0, 20).map((ev) => (
+                      <div key={ev.id} className="py-2 flex justify-between gap-3">
+                        <span className="text-[#E5C158]">{ev.symbol} · {ev.eventType}</span>
+                        <span className="text-slate-300">{formatPrice(ev.triggerPrice)}</span>
+                        <span className="text-slate-500">{formatTimestamp(ev.occurredAt, language)}</span>
                       </div>
-                    ))}
-                  </div>
+                    ))
+                  )}
                 </div>
               </div>
-            </>
-          )
+
+              <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
+                <h2 className="text-sm font-bold text-[#F8FAFC]">
+                  {isAr ? 'أحدث طلبات اشتراك Pro' : 'Recent Pro Subscription Requests'}
+                </h2>
+                <div className="divide-y divide-white/6 text-xs font-mono-num max-h-72 overflow-y-auto">
+                  {proRequests.length === 0 ? (
+                    <div className="py-4 text-slate-500 text-center">
+                      {isAr ? 'لا توجد طلبات Pro بعد.' : 'No Pro requests yet.'}
+                    </div>
+                  ) : (
+                    proRequests.slice(0, 20).map((req) => (
+                      <div key={req.id} className="py-2 flex justify-between gap-2">
+                        <span className="text-slate-200 truncate" dir="ltr">{req.email}</span>
+                        <span
+                          className={
+                            req.status === 'APPROVED'
+                              ? 'text-[#10B981]'
+                              : req.status === 'REJECTED'
+                                ? 'text-[#EF4444]'
+                                : 'text-[#D4AF37]'
+                          }
+                        >
+                          {req.status}
+                        </span>
+                        <span className="text-slate-500 shrink-0">{formatTimestamp(req.createdAt, language)}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          </>
         )}
       </div>
     </AdminGuard>
@@ -329,7 +348,6 @@ export function AdminUsersPage() {
   const { language, t, user: currentUser, refreshSession } = useApp();
   const isAr = language === 'ar';
 
-  const [users, setUsers] = useState<UserProfile[]>([]);
   const [q, setQ] = useState('');
 
   // Email-based Pro Activation state
@@ -342,12 +360,6 @@ export function AdminUsersPage() {
   const [subscribers, setSubscribers] = useState<ProSubscriptionRecord[]>([]);
   const [paymentRequests, setPaymentRequests] = useState<ProPaymentRequest[]>([]);
 
-  const loadUsers = (queryStr = '') => {
-    apiFetch<{ users: UserProfile[] }>(`/api/admin/users?q=${encodeURIComponent(queryStr)}`)
-      .then((res) => setUsers(res.users || []))
-      .catch(() => {});
-  };
-
   const loadProData = () => {
     fetchAdminProSubscribers()
       .then((res) => {
@@ -358,34 +370,15 @@ export function AdminUsersPage() {
   };
 
   useEffect(() => {
-    loadUsers();
     loadProData();
+    const unsub = subscribeToProRealtime(loadProData);
+    return () => unsub();
   }, []);
 
-  const updateUser = async (
-    uid: string,
-    patch: { status?: 'active' | 'suspended'; plan?: 'free' | 'pro'; role?: 'user' | 'admin' },
-  ) => {
-    setProError(null);
-    try {
-      const res = await apiFetch<{ user: UserProfile }>(`/api/admin/users/${uid}`, {
-        method: 'PATCH',
-        body: JSON.stringify(patch),
-      });
-      setUsers((prev) => prev.map((u) => (u.uid === uid ? res.user : u)));
-      loadProData();
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        setProError(
-          isAr
-            ? 'خدمة الخادم غير متاحة حالياً؛ استخدم نموذج التفعيل بالبريد الإلكتروني أعلاه لتفعيل أو إلغاء Pro فوراً.'
-            : 'Server API unavailable; please use the Email Pro Activation form above.',
-        );
-      } else {
-        setProError(err instanceof Error ? err.message : 'Failed to update user');
-      }
-    }
-  };
+  const filteredSubscribers = subscribers.filter((sub) => {
+    if (!q.trim()) return true;
+    return sub.email.toLowerCase().includes(q.trim().toLowerCase());
+  });
 
   const handleActivateProByEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -406,14 +399,13 @@ export function AdminUsersPage() {
       setProEmail('');
       setProNote('');
       loadProData();
-      loadUsers(q);
       if (currentUser?.email.toLowerCase() === cleaned) {
         await refreshSession();
       }
       setProNotice(
         isAr
-          ? `تم تفعيل باقة Pro للبريد ${res.subscriber.email} بنجاح${res.clerkSynced ? ' وتم تحديث بيانات Clerk.' : '.'}`
-          : `Pro activated for ${res.subscriber.email}${res.clerkSynced ? ' and synced with Clerk.' : '.'}`,
+          ? `تم تفعيل باقة Pro للبريد ${res.subscriber.email} بنجاح وحفظها في Supabase.`
+          : `Pro activated for ${res.subscriber.email} and saved in Supabase.`,
       );
     } catch (err) {
       setProError(err instanceof Error ? err.message : 'Failed to activate Pro');
@@ -428,7 +420,6 @@ export function AdminUsersPage() {
     try {
       await adminRenewProByEmail({ email, cycle });
       loadProData();
-      loadUsers(q);
       setProNotice(
         isAr ? `تم تجديد اشتراك Pro للبريد ${email}.` : `Pro subscription renewed for ${email}.`,
       );
@@ -445,7 +436,6 @@ export function AdminUsersPage() {
     try {
       await adminDeactivateProByEmail(email);
       loadProData();
-      loadUsers(q);
       if (currentUser?.email.toLowerCase() === email.toLowerCase()) {
         await refreshSession();
       }
@@ -473,11 +463,8 @@ export function AdminUsersPage() {
               <input
                 type="text"
                 value={q}
-                onChange={(e) => {
-                  setQ(e.target.value);
-                  loadUsers(e.target.value);
-                }}
-                placeholder={isAr ? 'بحث بالبريد أو UID...' : 'Search email or UID...'}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder={isAr ? 'بحث بالبريد الإلكتروني...' : 'Search email...'}
                 className="min-h-[40px] ps-9 pe-3 rounded-xl bg-[#0D131F] border border-white/12 text-xs text-[#F8FAFC]"
               />
             </div>
@@ -570,9 +557,9 @@ export function AdminUsersPage() {
               </span>
             </div>
 
-            {subscribers.length === 0 ? (
+            {filteredSubscribers.length === 0 ? (
               <div className="p-4 rounded-xl bg-[#070A0F] border border-white/8 text-xs text-slate-500 text-center">
-                {isAr ? 'لا يوجد مشتركو Pro مفعّلون بالبريد حتى الآن.' : 'No email-activated Pro subscribers yet.'}
+                {isAr ? 'لا يوجد مشتركو Pro مطابقون للبحث.' : 'No matching Pro subscribers found.'}
               </div>
             ) : (
               <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#070A0F]">
@@ -587,7 +574,7 @@ export function AdminUsersPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/6">
-                    {subscribers.map((sub) => (
+                    {filteredSubscribers.map((sub) => (
                       <tr key={sub.id}>
                         <td className="py-2.5 px-3 text-slate-200" dir="ltr">
                           {sub.email}
@@ -620,7 +607,7 @@ export function AdminUsersPage() {
                               className="px-2.5 py-1 rounded-lg bg-[#D4AF37]/15 text-[#E5C158] hover:bg-[#D4AF37]/25 cursor-pointer inline-flex items-center gap-1"
                             >
                               <RefreshCw className="w-3 h-3" />
-                              <span>{isAr ? 'تجديد شهري' : 'Renew 30d'}</span>
+                              <span>{isAr ? 'تجديد 30 يوم' : 'Renew 30d'}</span>
                             </button>
                             <button
                               type="button"
@@ -660,66 +647,9 @@ export function AdminUsersPage() {
             setProError(null);
             if (msg) setProNotice(msg);
             loadProData();
-            loadUsers(q);
           }}
           onError={(err) => setProError(err)}
         />
-
-        {/* Registered Users Directory */}
-        <div className="bg-[#0D131F] border border-white/10 rounded-xl overflow-x-auto">
-          <table className="w-full text-xs font-mono-num">
-            <thead>
-              <tr className="border-b border-white/10 text-slate-400 bg-[#070A0F]/60">
-                <th className="py-3 px-4 text-start">Email</th>
-                <th className="py-3 px-4 text-start">Role</th>
-                <th className="py-3 px-4 text-start">Plan</th>
-                <th className="py-3 px-4 text-start">Status</th>
-                <th className="py-3 px-4 text-end">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/6">
-              {users.map((u) => {
-                const isSelf = Boolean(currentUser && currentUser.uid === u.uid);
-                return (
-                  <tr key={u.uid}>
-                    <td className="py-3 px-4 text-slate-200">{u.email}</td>
-                    <td className="py-3 px-4 text-[#E5C158] uppercase">{u.role}</td>
-                    <td className="py-3 px-4 uppercase">{u.plan}</td>
-                    <td className={`py-3 px-4 uppercase ${u.status === 'active' ? 'text-[#10B981]' : 'text-[#EF4444]'}`}>
-                      {u.status}
-                    </td>
-                    <td className="py-3 px-4 text-end space-x-2">
-                      <button
-                        onClick={() => updateUser(u.uid, { plan: u.plan === 'pro' ? 'free' : 'pro' })}
-                        className="px-2.5 py-1 rounded bg-white/8 hover:bg-white/15 text-slate-200 cursor-pointer"
-                      >
-                        {u.plan === 'pro' ? 'Set Free' : 'Grant Pro'}
-                      </button>
-                      {!isSelf && (
-                        <button
-                          onClick={() => updateUser(u.uid, { role: u.role === 'admin' ? 'user' : 'admin' })}
-                          className="px-2.5 py-1 rounded bg-[#D4AF37]/15 text-[#E5C158] cursor-pointer"
-                        >
-                          {u.role === 'admin' ? 'Revoke Admin' : 'Make Admin'}
-                        </button>
-                      )}
-                      {u.role !== 'admin' && (
-                        <button
-                          onClick={() =>
-                            updateUser(u.uid, { status: u.status === 'active' ? 'suspended' : 'active' })
-                          }
-                          className="px-2.5 py-1 rounded bg-[#EF4444]/15 text-[#EF4444] cursor-pointer"
-                        >
-                          {u.status === 'active' ? 'Suspend' : 'Reactivate'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
       </div>
     </AdminGuard>
   );
@@ -740,6 +670,8 @@ export function AdminSignalsPage() {
 
   useEffect(() => {
     loadSignals();
+    const unsub = subscribeToSignalsRealtime(loadSignals);
+    return () => unsub();
   }, []);
 
   return (
@@ -852,6 +784,12 @@ export function AdminSettingsPage() {
       localStorage.setItem(
         'mourtrading_ewallet_cfg_v1',
         JSON.stringify({
+          freeDailyAiLimit: Number(freeLimit),
+          proDailyAiLimit: Number(proLimit),
+          proMonthlyPriceUsd: Number(monthlyPrice),
+          proAnnualPriceUsd: Number(annualPrice),
+          proDurationDays: Number(durationDays),
+          announcement,
           eWalletName: trimmedName,
           eWalletAddress: trimmedAddress,
           eWalletInstructions: trimmedInstructions,
@@ -862,42 +800,21 @@ export function AdminSettingsPage() {
     }
 
     try {
-      await apiFetch('/api/admin/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          freeDailyAiLimit: Number(freeLimit),
-          proDailyAiLimit: Number(proLimit),
-          proMonthlyPriceUsd: Number(monthlyPrice),
-          proAnnualPriceUsd: Number(annualPrice),
-          proDurationDays: Number(durationDays),
-          freeFeatures: [
-            isAr
-              ? `${freeLimit} تحليلات ذكاء اصطناعي يومياً`
-              : `${freeLimit} AI Analyses / 24h`,
-            isAr ? 'الإشارات العامة فقط' : 'Public Signals Only',
-            isAr ? 'بيانات الأسواق الحية (Binance Spot)' : 'Live Binance Spot Market Data',
-            isAr ? 'قائمة المتابعة وتتبع المحفظة' : 'Watchlist & Portfolio Tracking',
-          ],
-          proFeatures: [
-            isAr ? 'تحليلات ذكاء اصطناعي غير محدودة' : 'Unlimited AI Analyses',
-            isAr
-              ? 'جميع إشارات التداول (العامة + Pro) فوراً'
-              : 'All Trading Signals (Public + Pro) Instantly',
-            isAr
-              ? 'مناطق الدعم والمقاومة ونسبة المخاطرة إلى العائد'
-              : 'Support/Resistance Levels & Risk/Reward Ratio',
-            isAr
-              ? 'تنبيهات صوتية عند ضرب TP أو SL'
-              : 'Real-Time Sound Alerts on TP / SL Hits',
-          ],
+      await supabase.from('app_config').upsert(
+        {
+          id: 'global',
+          free_daily_ai_limit: Number(freeLimit),
+          pro_daily_ai_limit: Number(proLimit),
+          pro_monthly_price_usd: Number(monthlyPrice),
+          pro_annual_price_usd: Number(annualPrice),
+          pro_duration_days: Number(durationDays),
           announcement,
-          eWalletName: trimmedName,
-          eWalletAddress: trimmedAddress,
-          eWalletInstructions: trimmedInstructions,
-        }),
-      });
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'id' },
+      );
     } catch {
-      // Fallback already persisted in localStorage when running statically
+      // Fallback already persisted in localStorage
     }
     await refreshSession();
     setSavedNotice(isAr ? 'تم حفظ إعدادات المنصة والمحفظة الإلكترونية بنجاح.' : 'Platform & E-Wallet settings saved.');
@@ -905,37 +822,29 @@ export function AdminSettingsPage() {
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
+    const combined = `${broadcastTitle.trim()}: ${broadcastMsg.trim()}`;
     try {
-      await apiFetch('/api/admin/announcements', {
-        method: 'POST',
-        body: JSON.stringify({ title: broadcastTitle, message: broadcastMsg }),
-      });
-      setBroadcastTitle('');
-      setBroadcastMsg('');
-      setSavedNotice(isAr ? 'تم إرسال الإشعار لجميع المستخدمين النشطين.' : 'Announcement broadcast to active users.');
-    } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        try {
-          const prevRaw = localStorage.getItem('mourtrading_ewallet_cfg_v1');
-          const prevObj = prevRaw ? JSON.parse(prevRaw) : {};
-          localStorage.setItem(
-            'mourtrading_ewallet_cfg_v1',
-            JSON.stringify({ ...prevObj, announcement: `${broadcastTitle}: ${broadcastMsg}` }),
-          );
-        } catch {
-          // Ignore storage error
-        }
-        setBroadcastTitle('');
-        setBroadcastMsg('');
-        setSavedNotice(
-          isAr
-            ? 'تم حفظ الإشعار في التخزين المحلي بنجاح.'
-            : 'Announcement saved locally.',
-        );
-      } else {
-        setSavedNotice(err instanceof Error ? err.message : 'Broadcast failed');
-      }
+      const prevRaw = localStorage.getItem('mourtrading_ewallet_cfg_v1');
+      const prevObj = prevRaw ? JSON.parse(prevRaw) : {};
+      localStorage.setItem(
+        'mourtrading_ewallet_cfg_v1',
+        JSON.stringify({ ...prevObj, announcement: combined }),
+      );
+    } catch {
+      // Ignore storage error
     }
+    try {
+      await supabase
+        .from('app_config')
+        .upsert({ id: 'global', announcement: combined, updated_at: new Date().toISOString() }, { onConflict: 'id' });
+    } catch {
+      // Ignore if offline
+    }
+    setAnnouncement(combined);
+    setBroadcastTitle('');
+    setBroadcastMsg('');
+    await refreshSession();
+    setSavedNotice(isAr ? 'تم نشر الإشعار لجميع المستخدمين بنجاح.' : 'Announcement published to all users.');
   };
 
   return (

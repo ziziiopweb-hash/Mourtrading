@@ -22,12 +22,13 @@ import {
   VolumeX,
   XCircle,
 } from 'lucide-react';
+import { AdminQuickHub } from '../components/AdminQuickHub.tsx';
 import {
   AdminSignalRowActions,
   SignalEditModal,
-  SignalsAdminManager,
 } from '../components/SignalsAdminManager.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatPercent, formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
   computeSignalResultPercent,
@@ -45,9 +46,10 @@ import {
   getPriceMonitoringEnabled,
   runAutoSignalsScanNow,
   setPriceMonitoringEnabled,
+  subscribeToSignalsRealtime,
   type SignalWithLive,
 } from '../lib/signalsService.ts';
-import type { AutoSignalsConfig, SignalEvent, SignalStatus } from '../types/trading.ts';
+import type { SignalEvent, SignalStatus } from '../types/trading.ts';
 
 type StatusQuickFilter = 'ALL' | 'ACTIVE' | 'TARGETS_HIT' | 'STOP_LOSS_HIT';
 type SourceQuickFilter = 'ALL' | 'MANUAL' | 'AUTO';
@@ -57,7 +59,7 @@ export function SignalsPage() {
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
   const hasAdminMetadata = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
   const hasProAccess = Boolean(isPro || hasAdminMetadata);
 
@@ -110,6 +112,12 @@ export function SignalsPage() {
 
   useEffect(() => {
     loadSignals();
+    const unsub = subscribeToSignalsRealtime(() => {
+      void loadSignals(true);
+    });
+    return () => {
+      unsub();
+    };
   }, [loadSignals, hasProAccess]);
 
   const runLiveEvaluation = useCallback(
@@ -307,17 +315,6 @@ export function SignalsPage() {
     return isAr ? 'شراء فوري (Spot)' : 'Spot Buy';
   };
 
-  const handleSignalCreated = (created: SignalWithLive) => {
-    setSignals((prev) => [created, ...prev.filter((s) => s.id !== created.id)]);
-  };
-
-  const handleAutoScanCompleted = (created: SignalWithLive[], cfg: AutoSignalsConfig) => {
-    setAutoSignalsEnabled(cfg.enabled);
-    if (created.length > 0) {
-      loadSignals(true);
-    }
-  };
-
   const handleSignalUpdated = (updated: SignalWithLive) => {
     setSignals((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
   };
@@ -365,13 +362,8 @@ export function SignalsPage() {
         </div>
       </div>
 
-      {/* Admin Only Creation + Auto Signals Controls */}
-      {hasAdminMetadata && showAdminPanel && (
-        <SignalsAdminManager
-          onSignalCreated={handleSignalCreated}
-          onAutoScanCompleted={handleAutoScanCompleted}
-        />
-      )}
+      {/* Admin Only Signals + Pro Requests Control Panel */}
+      {hasAdminMetadata && showAdminPanel && <AdminQuickHub initialTab="ALL" />}
 
       {/* Summary Counters */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

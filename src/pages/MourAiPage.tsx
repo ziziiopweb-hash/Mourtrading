@@ -34,19 +34,33 @@ export function MourAiPage() {
 
   useEffect(() => {
     if (!user) return;
-    apiFetch<QuotaState>('/api/ai/quota')
-      .then((q) => {
-        setQuota(q);
-        if (!q.unlimited && q.remaining24h !== null && q.remaining24h <= 0) {
-          setUpgradeRequired(true);
-        } else {
-          setUpgradeRequired(false);
-        }
-      })
-      .catch(() => {});
-    apiFetch<{ analyses: AiAnalysisReport[] }>('/api/ai/history?limit=12')
-      .then((res) => setHistory(res.analyses || []))
-      .catch(() => {});
+    try {
+      const rawHist = localStorage.getItem(`mourtrading_ai_history_v1:${user.uid}`);
+      if (rawHist) {
+        const parsed = JSON.parse(rawHist);
+        if (Array.isArray(parsed)) setHistory(parsed as AiAnalysisReport[]);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (isPro) {
+      setQuota({ used24h: 0, limit24h: null, remaining24h: null, unlimited: true });
+      setUpgradeRequired(false);
+    } else {
+      try {
+        const rawUsage = localStorage.getItem(`mourtrading_ai_usage_v1:${user.uid}`);
+        const timestamps = rawUsage ? (JSON.parse(rawUsage) as number[]) : [];
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        const used = Array.isArray(timestamps) ? timestamps.filter((ts) => ts > cutoff).length : 0;
+        const rem = Math.max(0, 3 - used);
+        setQuota({ used24h: used, limit24h: 3, remaining24h: rem, unlimited: false });
+        setUpgradeRequired(rem <= 0);
+      } catch {
+        setQuota({ used24h: 0, limit24h: 3, remaining24h: 3, unlimited: false });
+        setUpgradeRequired(false);
+      }
+    }
   }, [user, isPro]);
 
   const handleAnalyze = async (e: React.FormEvent) => {
@@ -69,7 +83,20 @@ export function MourAiPage() {
       setReport(res.report);
       setQuota(res.quota);
       setUpgradeRequired(false);
-      setHistory((prev) => [res.report, ...prev.filter((h) => h.id !== res.report.id)]);
+      setHistory((prev) => {
+        const next = [res.report, ...prev.filter((h) => h.id !== res.report.id)].slice(0, 12);
+        try {
+          localStorage.setItem(`mourtrading_ai_history_v1:${user.uid}`, JSON.stringify(next));
+          const rawUsage = localStorage.getItem(`mourtrading_ai_usage_v1:${user.uid}`);
+          const prevTs = rawUsage ? (JSON.parse(rawUsage) as number[]) : [];
+          const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+          const nextTs = [...(Array.isArray(prevTs) ? prevTs.filter((ts) => ts > cutoff) : []), Date.now()];
+          localStorage.setItem(`mourtrading_ai_usage_v1:${user.uid}`, JSON.stringify(nextTs));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
     } catch (err) {
       if (isEndpointUnavailableError(err)) {
         setError(

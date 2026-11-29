@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useUser } from '@clerk/react';
+import { isAdminClerkUser } from './lib/adminAuth.ts';
 import { AppProvider, useApp } from './contexts/AppContext.tsx';
 import { LayoutShell } from './components/LayoutShell.tsx';
 import { LandingPage } from './pages/LandingPage.tsx';
@@ -138,7 +139,7 @@ function GlobalRuntimeErrorBanner() {
 function SilentAdminRoute({ children }: { children: React.ReactNode }) {
   const { language, navigate } = useApp();
   const { isLoaded, isSignedIn, user } = useUser();
-  const isAdmin = Boolean(isLoaded && isSignedIn && user?.publicMetadata?.role === 'admin');
+  const isAdmin = Boolean(isLoaded && isAdminClerkUser(user, isSignedIn));
 
   useEffect(() => {
     if (isLoaded && !isAdmin) {

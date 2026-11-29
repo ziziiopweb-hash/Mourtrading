@@ -1,4 +1,3 @@
-import { apiFetch, isEndpointUnavailableError } from './api.ts';
 import { detectAutoSignalOpportunity, roundSignalPrice } from './autoSignalScanner.ts';
 import { fetchDirectBinanceKlines } from './binancePublic.ts';
 import {
@@ -24,6 +23,8 @@ const LS_SIGNALS_KEY = 'mourtrading_signals_v1';
 const LS_EVENTS_KEY = 'mourtrading_signal_events_v1';
 const LS_AUTO_CFG_KEY = 'mourtrading_auto_signals_cfg_v1';
 const LS_MONITOR_ENABLED_KEY = 'mourtrading_price_monitor_enabled_v1';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type SignalWithLive = TradingSignal & { livePrice?: number | null };
 
@@ -138,7 +139,14 @@ function normalizeCreatePayload(input: CreateSignalPayload) {
   const direction: SignalDirection =
     input.direction === 'SHORT' || stopLoss > entryHigh ? 'SHORT' : 'LONG';
 
-  if (!Number.isFinite(entryLow) || entryLow <= 0 || !Number.isFinite(stopLoss) || stopLoss <= 0 || !Number.isFinite(tp1) || tp1 <= 0) {
+  if (
+    !Number.isFinite(entryLow) ||
+    entryLow <= 0 ||
+    !Number.isFinite(stopLoss) ||
+    stopLoss <= 0 ||
+    !Number.isFinite(tp1) ||
+    tp1 <= 0
+  ) {
     throw new Error('يرجى إدخال أسعار صالحة للدخول والهدف ووقف الخسارة');
   }
 
@@ -147,8 +155,14 @@ function normalizeCreatePayload(input: CreateSignalPayload) {
 
   if (direction === 'SHORT') {
     const risk = Math.max(stopLoss - refEntry, refEntry * 0.01);
-    tp2 = input.tp2 && Number(input.tp2) > 0 ? Number(input.tp2) : roundSignalPrice(Math.max(tp1 - risk * 0.9, tp1 * 0.985));
-    tp3 = input.tp3 && Number(input.tp3) > 0 ? Number(input.tp3) : roundSignalPrice(Math.max(tp2 - risk * 1.1, tp2 * 0.98));
+    tp2 =
+      input.tp2 && Number(input.tp2) > 0
+        ? Number(input.tp2)
+        : roundSignalPrice(Math.max(tp1 - risk * 0.9, tp1 * 0.985));
+    tp3 =
+      input.tp3 && Number(input.tp3) > 0
+        ? Number(input.tp3)
+        : roundSignalPrice(Math.max(tp2 - risk * 1.1, tp2 * 0.98));
 
     if (stopLoss <= entryHigh || tp1 >= entryLow || tp2 >= tp1 || tp3 >= tp2 || tp3 <= 0) {
       throw new Error(
@@ -157,8 +171,14 @@ function normalizeCreatePayload(input: CreateSignalPayload) {
     }
   } else {
     const risk = Math.max(refEntry - stopLoss, refEntry * 0.01);
-    tp2 = input.tp2 && Number(input.tp2) > 0 ? Number(input.tp2) : roundSignalPrice(tp1 + risk * 0.9);
-    tp3 = input.tp3 && Number(input.tp3) > 0 ? Number(input.tp3) : roundSignalPrice(tp2 + risk * 1.1);
+    tp2 =
+      input.tp2 && Number(input.tp2) > 0
+        ? Number(input.tp2)
+        : roundSignalPrice(tp1 + risk * 0.9);
+    tp3 =
+      input.tp3 && Number(input.tp3) > 0
+        ? Number(input.tp3)
+        : roundSignalPrice(tp2 + risk * 1.1);
 
     if (stopLoss >= entryLow || tp1 <= entryHigh || tp2 <= tp1 || tp3 <= tp2) {
       throw new Error(
@@ -192,13 +212,18 @@ function normalizeCreatePayload(input: CreateSignalPayload) {
   };
 }
 
-function mapSupabasePublicRow(sig: Record<string, unknown>): SignalWithLive {
+function mapSupabaseSignalRow(sig: Record<string, unknown>): SignalWithLive {
   const entryLow = Number(sig.entry_low);
   const entryHigh = Number(sig.entry_high);
   const stopLoss = Number(sig.stop_loss);
   const rawSrc = String(sig.source || 'ADMIN').toUpperCase();
   const source: SignalSource = rawSrc === 'AUTO' ? 'AUTO' : rawSrc === 'AI' ? 'AI' : 'ADMIN';
-  const direction: SignalDirection = stopLoss > entryHigh ? 'SHORT' : 'LONG';
+  const rawDir = String(sig.direction || '').toUpperCase();
+  const direction: SignalDirection =
+    rawDir === 'SHORT' || stopLoss > entryHigh ? 'SHORT' : 'LONG';
+  const rawTrade = String(sig.trade_type || 'SPOT_BUY').toUpperCase();
+  const tradeType: SignalTradeType =
+    rawTrade === 'SPOT_SCALP' || rawTrade === 'SPOT_SWING' ? rawTrade : 'SPOT_BUY';
   const accessTier: SignalAccessTier =
     String(sig.access_tier || 'FREE').toUpperCase() === 'PRO' ? 'PRO' : 'FREE';
 
@@ -206,10 +231,10 @@ function mapSupabasePublicRow(sig: Record<string, unknown>): SignalWithLive {
     id: String(sig.id),
     symbol: String(sig.symbol || ''),
     source,
-    tradeType: 'SPOT_BUY',
+    tradeType,
     direction,
     accessTier,
-    timeframe: (String(sig.timeframe || '4h') as Timeframe),
+    timeframe: String(sig.timeframe || '4h') as Timeframe,
     status: String(sig.status || 'ACTIVE') as SignalStatus,
     entryLow,
     entryHigh,
@@ -226,11 +251,198 @@ function mapSupabasePublicRow(sig: Record<string, unknown>): SignalWithLive {
       sig.actual_result_percent !== null && sig.actual_result_percent !== undefined
         ? Number(sig.actual_result_percent)
         : undefined,
+    closePrice:
+      sig.close_price !== null && sig.close_price !== undefined
+        ? Number(sig.close_price)
+        : undefined,
+    closedAt: sig.closed_at ? String(sig.closed_at) : undefined,
     ambiguityNote: sig.ambiguity_note ? String(sig.ambiguity_note) : undefined,
     explanation: String(sig.explanation || ''),
     createdBy: String(sig.created_by || ''),
     createdAt: String(sig.created_at || new Date().toISOString()),
     updatedAt: String(sig.updated_at || new Date().toISOString()),
+  };
+}
+
+function mapSupabaseEventRow(ev: Record<string, unknown>): SignalEvent {
+  return {
+    id: String(ev.id),
+    signalId: String(ev.signal_id),
+    symbol: String(ev.symbol || ''),
+    eventType: String(ev.event_type || 'CREATED') as SignalEvent['eventType'],
+    triggerPrice: Number(ev.trigger_price || 0),
+    resultPercent: Number(ev.result_percent || 0),
+    note: ev.note ? String(ev.note) : undefined,
+    occurredAt: String(ev.occurred_at || new Date().toISOString()),
+  };
+}
+
+function isSchemaColumnMismatch(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    err.code === '23514' ||
+    msg.includes('column') ||
+    msg.includes('schema cache') ||
+    msg.includes('signals_source_check')
+  );
+}
+
+async function insertSignalToSupabase(sig: SignalWithLive): Promise<boolean> {
+  const safeCreatedBy = sig.createdBy && UUID_RE.test(sig.createdBy) ? sig.createdBy : null;
+  const fullRow = {
+    id: sig.id,
+    symbol: sig.symbol,
+    source: sig.source,
+    trade_type: sig.tradeType || 'SPOT_BUY',
+    direction: sig.direction || 'LONG',
+    access_tier: sig.accessTier || 'FREE',
+    timeframe: sig.timeframe,
+    status: sig.status,
+    entry_low: sig.entryLow,
+    entry_high: sig.entryHigh,
+    tp1: sig.tp1,
+    tp2: sig.tp2,
+    tp3: sig.tp3,
+    stop_loss: sig.stopLoss,
+    risk_reward_ratio: sig.riskRewardRatio,
+    entry_reference_price: sig.entryReferencePrice ?? null,
+    actual_result_percent: sig.actualResultPercent ?? null,
+    close_price: sig.closePrice ?? null,
+    closed_at: sig.closedAt ?? null,
+    ambiguity_note: sig.ambiguityNote ?? null,
+    explanation: sig.explanation,
+    created_by: safeCreatedBy,
+    created_at: sig.createdAt,
+    updated_at: sig.updatedAt,
+  };
+
+  const { error } = await supabase.from('signals').insert(fullRow);
+  if (!error) return true;
+
+  if (isSchemaColumnMismatch(error)) {
+    const coreRow = {
+      id: sig.id,
+      symbol: sig.symbol,
+      source: sig.source === 'AUTO' ? 'AI' : sig.source,
+      timeframe: sig.timeframe,
+      status: sig.status,
+      entry_low: sig.entryLow,
+      entry_high: sig.entryHigh,
+      tp1: sig.tp1,
+      tp2: sig.tp2,
+      tp3: sig.tp3,
+      stop_loss: sig.stopLoss,
+      risk_reward_ratio: sig.riskRewardRatio,
+      entry_reference_price: sig.entryReferencePrice ?? null,
+      actual_result_percent: sig.actualResultPercent ?? null,
+      ambiguity_note: sig.ambiguityNote ?? null,
+      explanation: sig.explanation,
+      created_by: safeCreatedBy,
+      created_at: sig.createdAt,
+      updated_at: sig.updatedAt,
+    };
+    const retry = await supabase.from('signals').insert(coreRow);
+    return !retry.error;
+  }
+
+  return false;
+}
+
+async function updateSignalInSupabase(
+  signalId: string,
+  sig: SignalWithLive,
+): Promise<boolean> {
+  const fullPatch = {
+    symbol: sig.symbol,
+    trade_type: sig.tradeType || 'SPOT_BUY',
+    direction: sig.direction || 'LONG',
+    access_tier: sig.accessTier || 'FREE',
+    timeframe: sig.timeframe,
+    status: sig.status,
+    entry_low: sig.entryLow,
+    entry_high: sig.entryHigh,
+    tp1: sig.tp1,
+    tp2: sig.tp2,
+    tp3: sig.tp3,
+    stop_loss: sig.stopLoss,
+    risk_reward_ratio: sig.riskRewardRatio,
+    entry_reference_price: sig.entryReferencePrice ?? null,
+    actual_result_percent: sig.actualResultPercent ?? null,
+    close_price: sig.closePrice ?? null,
+    closed_at: sig.closedAt ?? null,
+    ambiguity_note: sig.ambiguityNote ?? null,
+    explanation: sig.explanation,
+    updated_at: sig.updatedAt,
+  };
+
+  const { error } = await supabase.from('signals').update(fullPatch).eq('id', signalId);
+  if (!error) return true;
+
+  if (isSchemaColumnMismatch(error)) {
+    const corePatch = {
+      symbol: sig.symbol,
+      timeframe: sig.timeframe,
+      status: sig.status,
+      entry_low: sig.entryLow,
+      entry_high: sig.entryHigh,
+      tp1: sig.tp1,
+      tp2: sig.tp2,
+      tp3: sig.tp3,
+      stop_loss: sig.stopLoss,
+      risk_reward_ratio: sig.riskRewardRatio,
+      entry_reference_price: sig.entryReferencePrice ?? null,
+      actual_result_percent: sig.actualResultPercent ?? null,
+      ambiguity_note: sig.ambiguityNote ?? null,
+      explanation: sig.explanation,
+      updated_at: sig.updatedAt,
+    };
+    const retry = await supabase.from('signals').update(corePatch).eq('id', signalId);
+    return !retry.error;
+  }
+
+  return false;
+}
+
+async function insertEventToSupabase(ev: SignalEvent): Promise<void> {
+  try {
+    await supabase.from('signal_events').upsert(
+      {
+        id: ev.id,
+        signal_id: ev.signalId,
+        symbol: ev.symbol,
+        event_type: ev.eventType,
+        trigger_price: ev.triggerPrice,
+        result_percent: ev.resultPercent,
+        note: ev.note ?? null,
+        occurred_at: ev.occurredAt,
+      },
+      { onConflict: 'id' },
+    );
+  } catch {
+    // Ignore event insert error if offline
+  }
+}
+
+export function subscribeToSignalsRealtime(onChange: () => void): () => void {
+  const channel = supabase
+    .channel(`signals_live_${Math.random().toString(36).slice(2, 8)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'signals' },
+      () => onChange(),
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'signal_events' },
+      () => onChange(),
+    )
+    .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
   };
 }
 
@@ -240,72 +452,56 @@ export async function fetchAllSignals(): Promise<{
   autoSignalsEnabled: boolean;
   lastEvaluatedAt: string | null;
   backendAvailable: boolean;
+  supabaseConnected: boolean;
 }> {
-  try {
-    const res = await apiFetch<{
-      signals: SignalWithLive[];
-      events: SignalEvent[];
-      autoSignalsEnabled?: boolean;
-      lastEvaluatedAt?: string | null;
-    }>('/api/signals?status=ALL&source=ALL');
-
-    const signals = res.signals || [];
-    const events = res.events || [];
-    writeLocalJson(LS_SIGNALS_KEY, signals);
-    writeLocalJson(LS_EVENTS_KEY, events);
-    return {
-      signals,
-      events,
-      autoSignalsEnabled: Boolean(res.autoSignalsEnabled),
-      lastEvaluatedAt: res.lastEvaluatedAt || null,
-      backendAvailable: true,
-    };
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
-  }
-
-  // Fallback when /api/* backend is unavailable (e.g. Vercel static deploy)
-  const localSignals = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
-  const localEvents = readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
   const localCfg = readLocalJson<AutoSignalsConfig>(LS_AUTO_CFG_KEY, defaultAutoConfig());
 
   try {
-    const { data } = await supabase
-      .from('signals')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(100);
-    if (Array.isArray(data) && data.length > 0) {
-      const mergedMap = new Map<string, SignalWithLive>();
-      for (const s of localSignals) mergedMap.set(s.id, s);
-      for (const row of data) {
-        const mapped = mapSupabasePublicRow(row as Record<string, unknown>);
-        if (!mergedMap.has(mapped.id)) mergedMap.set(mapped.id, mapped);
-      }
-      const merged = Array.from(mergedMap.values()).sort(
-        (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
+    const [sigRes, evRes] = await Promise.all([
+      supabase
+        .from('signals')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(150),
+      supabase
+        .from('signal_events')
+        .select('*')
+        .order('occurred_at', { ascending: false })
+        .limit(80),
+    ]);
+
+    if (!sigRes.error && Array.isArray(sigRes.data)) {
+      const mappedSignals = sigRes.data.map((row) =>
+        mapSupabaseSignalRow(row as Record<string, unknown>),
       );
-      writeLocalJson(LS_SIGNALS_KEY, merged);
+      const mappedEvents =
+        !evRes.error && Array.isArray(evRes.data)
+          ? evRes.data.map((row) => mapSupabaseEventRow(row as Record<string, unknown>))
+          : readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
+
+      writeLocalJson(LS_SIGNALS_KEY, mappedSignals);
+      writeLocalJson(LS_EVENTS_KEY, mappedEvents);
+
       return {
-        signals: merged,
-        events: localEvents,
+        signals: mappedSignals,
+        events: mappedEvents,
         autoSignalsEnabled: localCfg.enabled,
-        lastEvaluatedAt: null,
+        lastEvaluatedAt: new Date().toISOString(),
         backendAvailable: false,
+        supabaseConnected: true,
       };
     }
   } catch {
-    // Ignore public supabase fallback error
+    // Fall back to local cache when Supabase is unreachable
   }
 
   return {
-    signals: localSignals,
-    events: localEvents,
+    signals: readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []),
+    events: readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []),
     autoSignalsEnabled: localCfg.enabled,
     lastEvaluatedAt: null,
     backendAvailable: false,
+    supabaseConnected: false,
   };
 }
 
@@ -315,35 +511,9 @@ export async function publishManualSignal(
   adminUid = 'admin',
 ): Promise<SignalWithLive> {
   const norm = normalizeCreatePayload(payload);
-
-  try {
-    const res = await apiFetch<{ signal: SignalWithLive }>('/api/admin/signals', {
-      method: 'POST',
-      body: JSON.stringify({
-        symbol: norm.symbol,
-        tradeType: norm.tradeType,
-        direction: norm.direction,
-        accessTier: norm.accessTier,
-        timeframe: norm.timeframe,
-        entryLow: norm.entryLow,
-        entryHigh: norm.entryHigh,
-        tp1: norm.tp1,
-        tp2: norm.tp2,
-        tp3: norm.tp3,
-        stopLoss: norm.stopLoss,
-        explanation: norm.explanation,
-        source: norm.source,
-      }),
-    });
-    return res.signal;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
-  }
-
   const nowIso = new Date().toISOString();
   const id = `sig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+
   const created: SignalWithLive = {
     id,
     symbol: norm.symbol,
@@ -368,12 +538,7 @@ export async function publishManualSignal(
     livePrice: livePrice ?? norm.refEntry,
   };
 
-  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
-  current.unshift(created);
-  writeLocalJson(LS_SIGNALS_KEY, current);
-
-  const events = readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
-  events.unshift({
+  const createdEvent: SignalEvent = {
     id: `${id}_CREATED`,
     signalId: id,
     symbol: norm.symbol,
@@ -381,8 +546,16 @@ export async function publishManualSignal(
     triggerPrice: livePrice ?? norm.refEntry,
     resultPercent: 0,
     occurredAt: nowIso,
-  });
-  writeLocalJson(LS_EVENTS_KEY, events.slice(0, 50));
+  };
+
+  await insertSignalToSupabase(created);
+  await insertEventToSupabase(createdEvent);
+
+  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+  writeLocalJson(LS_SIGNALS_KEY, [created, ...current.filter((s) => s.id !== created.id)]);
+
+  const events = readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
+  writeLocalJson(LS_EVENTS_KEY, [createdEvent, ...events].slice(0, 50));
 
   return created;
 }
@@ -391,23 +564,23 @@ export async function updateSignalById(
   signalId: string,
   patch: UpdateSignalPayload,
 ): Promise<SignalWithLive | null> {
-  try {
-    const res = await apiFetch<{ signal: SignalWithLive }>(`/api/admin/signals/${encodeURIComponent(signalId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    return res.signal;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
+  let existing: SignalWithLive | undefined;
+
+  const { data: sbRow } = await supabase
+    .from('signals')
+    .select('*')
+    .eq('id', signalId)
+    .maybeSingle();
+
+  if (sbRow) {
+    existing = mapSupabaseSignalRow(sbRow as Record<string, unknown>);
+  } else {
+    const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+    existing = current.find((s) => s.id === signalId);
   }
 
-  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
-  const idx = current.findIndex((s) => s.id === signalId);
-  if (idx === -1) return null;
+  if (!existing) return null;
 
-  const existing = current[idx];
   const entryLow = patch.entryLow ?? existing.entryLow;
   const entryHigh = patch.entryHigh ?? existing.entryHigh;
   const stopLoss = patch.stopLoss ?? existing.stopLoss;
@@ -434,7 +607,8 @@ export async function updateSignalById(
     direction,
     accessTier: patch.accessTier ?? existing.accessTier ?? 'FREE',
     entryReferencePrice: refEntry,
-    riskRewardRatio: risk > 0 ? Number((Math.abs(reward) / risk).toFixed(2)) : existing.riskRewardRatio,
+    riskRewardRatio:
+      risk > 0 ? Number((Math.abs(reward) / risk).toFixed(2)) : existing.riskRewardRatio,
     status: nextStatus,
     ...(nextStatus === 'ACTIVE'
       ? { closedAt: undefined, closePrice: undefined, actualResultPercent: undefined }
@@ -442,8 +616,14 @@ export async function updateSignalById(
     updatedAt: new Date().toISOString(),
   };
 
-  current[idx] = updated;
-  writeLocalJson(LS_SIGNALS_KEY, current);
+  await updateSignalInSupabase(signalId, updated);
+
+  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+  const nextList = current.some((s) => s.id === signalId)
+    ? current.map((s) => (s.id === signalId ? updated : s))
+    : [updated, ...current];
+  writeLocalJson(LS_SIGNALS_KEY, nextList);
+
   return updated;
 }
 
@@ -452,26 +632,23 @@ export async function updateSignalStatusById(
   nextStatus: SignalStatus,
   livePrice?: number | null,
 ): Promise<SignalWithLive | null> {
-  try {
-    const res = await apiFetch<{ signal: SignalWithLive }>(
-      `/api/admin/signals/${encodeURIComponent(signalId)}/status`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ status: nextStatus }),
-      },
-    );
-    return res.signal;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
+  let sig: SignalWithLive | undefined;
+
+  const { data: sbRow } = await supabase
+    .from('signals')
+    .select('*')
+    .eq('id', signalId)
+    .maybeSingle();
+
+  if (sbRow) {
+    sig = mapSupabaseSignalRow(sbRow as Record<string, unknown>);
+  } else {
+    const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+    sig = current.find((s) => s.id === signalId);
   }
 
-  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
-  const idx = current.findIndex((s) => s.id === signalId);
-  if (idx === -1) return null;
+  if (!sig) return null;
 
-  const sig = current[idx];
   const nowIso = new Date().toISOString();
   const refEntry = sig.entryReferencePrice || (sig.entryLow + sig.entryHigh) / 2;
   const dir: SignalDirection =
@@ -502,22 +679,29 @@ export async function updateSignalStatusById(
     updatedAt: nowIso,
   };
 
-  current[idx] = updated;
-  writeLocalJson(LS_SIGNALS_KEY, current);
+  await updateSignalInSupabase(signalId, updated);
+
+  const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+  const nextList = current.some((s) => s.id === signalId)
+    ? current.map((s) => (s.id === signalId ? updated : s))
+    : [updated, ...current];
+  writeLocalJson(LS_SIGNALS_KEY, nextList);
 
   if (nextStatus !== 'ACTIVE') {
+    const newEv: SignalEvent = {
+      id: `${signalId}_${nextStatus}`,
+      signalId,
+      symbol: sig.symbol,
+      eventType: nextStatus,
+      triggerPrice: closePrice,
+      resultPercent: resultPercent ?? 0,
+      occurredAt: nowIso,
+    };
+    await insertEventToSupabase(newEv);
+
     const events = readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
-    const eventId = `${signalId}_${nextStatus}`;
-    if (!events.some((e) => e.id === eventId)) {
-      events.unshift({
-        id: eventId,
-        signalId,
-        symbol: sig.symbol,
-        eventType: nextStatus,
-        triggerPrice: closePrice,
-        resultPercent: resultPercent ?? 0,
-        occurredAt: nowIso,
-      });
+    if (!events.some((e) => e.id === newEv.id)) {
+      events.unshift(newEv);
       writeLocalJson(LS_EVENTS_KEY, events.slice(0, 50));
     }
   }
@@ -527,14 +711,10 @@ export async function updateSignalStatusById(
 
 export async function deleteSignalById(signalId: string): Promise<void> {
   try {
-    await apiFetch(`/api/admin/signals/${encodeURIComponent(signalId)}`, {
-      method: 'DELETE',
-    });
-    return;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
+    await supabase.from('signal_events').delete().eq('signal_id', signalId);
+    await supabase.from('signals').delete().eq('id', signalId);
+  } catch {
+    // Ignore Supabase delete error when offline
   }
 
   const current = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
@@ -550,34 +730,17 @@ export async function deleteSignalById(signalId: string): Promise<void> {
 }
 
 export async function fetchAutoSignalsConfig(): Promise<AutoSignalsConfig> {
-  try {
-    const res = await apiFetch<{ config: AutoSignalsConfig }>('/api/admin/auto-signals');
-    writeLocalJson(LS_AUTO_CFG_KEY, res.config);
-    return res.config;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
-  }
   return readLocalJson<AutoSignalsConfig>(LS_AUTO_CFG_KEY, defaultAutoConfig());
 }
 
 export async function saveAutoSignalsConfig(
-  patch: Partial<Pick<AutoSignalsConfig, 'enabled' | 'timeframe' | 'cooldownMinutes' | 'maxActiveSignals' | 'minQuoteVolumeUsdt'>>,
+  patch: Partial<
+    Pick<
+      AutoSignalsConfig,
+      'enabled' | 'timeframe' | 'cooldownMinutes' | 'maxActiveSignals' | 'minQuoteVolumeUsdt'
+    >
+  >,
 ): Promise<AutoSignalsConfig> {
-  try {
-    const res = await apiFetch<{ config: AutoSignalsConfig }>('/api/admin/auto-signals', {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    });
-    writeLocalJson(LS_AUTO_CFG_KEY, res.config);
-    return res.config;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
-  }
-
   const current = readLocalJson<AutoSignalsConfig>(LS_AUTO_CFG_KEY, defaultAutoConfig());
   const next: AutoSignalsConfig = {
     ...current,
@@ -596,97 +759,62 @@ export async function runAutoSignalsScanNow(
   skippedCooldown: number;
   config: AutoSignalsConfig;
 }> {
-  try {
-    const res = await apiFetch<{
-      created: SignalWithLive[];
-      scannedCount: number;
-      skippedCooldown: number;
-      config: AutoSignalsConfig;
-    }>('/api/admin/auto-signals/scan', { method: 'POST' });
-    writeLocalJson(LS_AUTO_CFG_KEY, res.config);
-    return res;
-  } catch (err) {
-    if (!isEndpointUnavailableError(err)) {
-      throw err;
-    }
-  }
-
-  // Client-side live Binance klines scan fallback (for static hosting without Express backend)
   const cfg = readLocalJson<AutoSignalsConfig>(LS_AUTO_CFG_KEY, defaultAutoConfig());
-  const currentSignals = readLocalJson<SignalWithLive[]>(LS_SIGNALS_KEY, []);
+  const { signals: currentSignals } = await fetchAllSignals();
   const cutoffIso = new Date(Date.now() - cfg.cooldownMinutes * 60 * 1000).toISOString();
 
   const blocked = new Set<string>();
   let activeAutoCount = 0;
+
   for (const s of currentSignals) {
-    if (s.source !== 'AUTO' && s.source !== 'AI') continue;
     if (!isSignalMonitoringTerminal(s.status)) {
-      activeAutoCount++;
       blocked.add(s.symbol.toUpperCase());
+      if (s.source === 'AUTO' || s.source === 'AI') activeAutoCount++;
     } else if (s.createdAt >= cutoffIso) {
       blocked.add(s.symbol.toUpperCase());
     }
   }
 
-  const remainingSlots = Math.max(0, cfg.maxActiveSignals - activeAutoCount);
-  if (remainingSlots <= 0) {
-    const nextCfg: AutoSignalsConfig = {
-      ...cfg,
-      lastScanAt: new Date().toISOString(),
-      lastScanSummary: `Max active auto signals reached (${activeAutoCount}/${cfg.maxActiveSignals}).`,
-      updatedAt: new Date().toISOString(),
-    };
-    writeLocalJson(LS_AUTO_CFG_KEY, nextCfg);
-    return { created: [], scannedCount: 0, skippedCooldown: 0, config: nextCfg };
-  }
+  const candidates = tickers
+    .filter((tk) => tk.quoteVolume >= cfg.minQuoteVolumeUsdt && tk.lastPrice > 0)
+    .sort((a, b) => b.quoteVolume - a.quoteVolume)
+    .slice(0, 12);
 
-  const eligible = tickers.filter(
-    (tk) =>
-      tk.quoteVolume >= cfg.minQuoteVolumeUsdt &&
-      tk.priceChangePercent > -15 &&
-      tk.priceChangePercent < 22 &&
-      !['USDCUSDT', 'FDUSDUSDT', 'TUSDUSDT', 'BUSDUSDT', 'USDPUSDT'].includes(tk.symbol),
-  );
-
+  const created: SignalWithLive[] = [];
   let skippedCooldown = 0;
-  const candidates: MarketTicker[] = [];
-  for (const tk of eligible) {
+
+  for (const tk of candidates) {
+    if (activeAutoCount + created.length >= cfg.maxActiveSignals) break;
     if (blocked.has(tk.symbol.toUpperCase())) {
       skippedCooldown++;
       continue;
     }
-    candidates.push(tk);
-    if (candidates.length >= 10) break;
-  }
 
-  const opps = [];
-  for (const tk of candidates) {
-    try {
-      const candles = await fetchDirectBinanceKlines(tk.symbol, cfg.timeframe, 150);
-      const found = detectAutoSignalOpportunity(tk.symbol, cfg.timeframe, candles, tk.quoteVolume);
-      if (found) opps.push(found);
-    } catch {
-      // Ignore single pair transient error
-    }
-  }
+    const klines = await fetchDirectBinanceKlines(tk.symbol, cfg.timeframe, 120).catch(() => []);
+    if (klines.length < 40) continue;
 
-  opps.sort((a, b) => b.score - a.score);
-  const created: SignalWithLive[] = [];
-  for (const opp of opps.slice(0, Math.min(remainingSlots, 2))) {
-    const live = tickers.find((t) => t.symbol === opp.symbol)?.lastPrice ?? null;
+    const live = klines[klines.length - 1].close;
+    const opportunity = detectAutoSignalOpportunity(
+      tk.symbol,
+      cfg.timeframe,
+      klines,
+      tk.quoteVolume,
+    );
+    if (!opportunity) continue;
+
     const saved = await publishManualSignal(
       {
-        symbol: opp.symbol,
-        tradeType: opp.tradeType,
+        symbol: opportunity.symbol,
+        tradeType: opportunity.tradeType,
         direction: 'LONG',
-        timeframe: opp.timeframe,
-        entryLow: opp.entryLow,
-        entryHigh: opp.entryHigh,
-        tp1: opp.tp1,
-        tp2: opp.tp2,
-        tp3: opp.tp3,
-        stopLoss: opp.stopLoss,
-        explanation: opp.explanation,
+        timeframe: opportunity.timeframe,
+        entryLow: opportunity.entryLow,
+        entryHigh: opportunity.entryHigh,
+        tp1: opportunity.tp1,
+        tp2: opportunity.tp2,
+        tp3: opportunity.tp3,
+        stopLoss: opportunity.stopLoss,
+        explanation: opportunity.explanation,
         source: 'AUTO',
       },
       live,
@@ -712,15 +840,13 @@ export async function runAutoSignalsScanNow(
 }
 
 /**
- * Evaluates active signals against live Binance market prices.
- * - When Express backend is active: invokes server-verified POST /api/signals/evaluate.
- * - When running purely statically: evaluates live prices (fetching direct Binance price for missing symbols)
- *   and saves status/PnL/closedAt immediately into permanent localStorage.
+ * Evaluates active signals against live Binance market prices and persists
+ * any TP/SL hits directly to Supabase (and local cache).
  */
 export async function evaluateActiveSignalsNow(
   currentSignals: SignalWithLive[],
   tickerMap: Map<string, MarketTicker>,
-  backendAvailable: boolean,
+  _backendAvailable = false,
 ): Promise<{
   signals: SignalWithLive[];
   events: SignalEvent[];
@@ -728,36 +854,6 @@ export async function evaluateActiveSignalsNow(
   checkedAt: string;
 }> {
   const checkedAt = new Date().toISOString();
-
-  if (backendAvailable) {
-    try {
-      const res = await apiFetch<{
-        checkedAt: string;
-        signals: SignalWithLive[];
-        events: SignalEvent[];
-      }>('/api/signals/evaluate', { method: 'POST' });
-
-      const prevMap = new Map(currentSignals.map((s) => [s.id, s.status]));
-      const changedIds = (res.signals || [])
-        .filter((s) => prevMap.get(s.id) && prevMap.get(s.id) !== s.status)
-        .map((s) => s.id);
-
-      writeLocalJson(LS_SIGNALS_KEY, res.signals || []);
-      writeLocalJson(LS_EVENTS_KEY, res.events || []);
-
-      return {
-        signals: res.signals || [],
-        events: res.events || [],
-        changedIds,
-        checkedAt: res.checkedAt || checkedAt,
-      };
-    } catch (err) {
-      if (!isEndpointUnavailableError(err)) {
-        throw err;
-      }
-    }
-  }
-
   const activeSignals = currentSignals.filter((s) => !isSignalMonitoringTerminal(s.status));
   if (activeSignals.length === 0) {
     return {
@@ -796,6 +892,9 @@ export async function evaluateActiveSignalsNow(
 
   const events = readLocalJson<SignalEvent[]>(LS_EVENTS_KEY, []);
   const changedIds: string[] = [];
+  const changedSignals: SignalWithLive[] = [];
+  const newEvents: SignalEvent[] = [];
+
   const nextSignals = currentSignals.map((sig) => {
     if (isSignalMonitoringTerminal(sig.status)) return sig;
     const livePrice =
@@ -811,21 +910,7 @@ export async function evaluateActiveSignalsNow(
     }
 
     changedIds.push(sig.id);
-    const eventId = `${sig.id}_${evalRes.nextStatus}`;
-    if (evalRes.nextStatus !== 'ACTIVE' && !events.some((e) => e.id === eventId)) {
-      events.unshift({
-        id: eventId,
-        signalId: sig.id,
-        symbol: sig.symbol,
-        eventType: evalRes.nextStatus,
-        triggerPrice: evalRes.triggerPrice,
-        resultPercent: evalRes.resultPercent,
-        note: evalRes.ambiguityNote,
-        occurredAt: checkedAt,
-      });
-    }
-
-    return {
+    const updatedSig: SignalWithLive = {
       ...sig,
       status: evalRes.nextStatus,
       actualResultPercent: evalRes.resultPercent,
@@ -835,11 +920,34 @@ export async function evaluateActiveSignalsNow(
       updatedAt: checkedAt,
       livePrice,
     };
+    changedSignals.push(updatedSig);
+
+    const eventId = `${sig.id}_${evalRes.nextStatus}`;
+    if (evalRes.nextStatus !== 'ACTIVE' && !events.some((e) => e.id === eventId)) {
+      const ev: SignalEvent = {
+        id: eventId,
+        signalId: sig.id,
+        symbol: sig.symbol,
+        eventType: evalRes.nextStatus,
+        triggerPrice: evalRes.triggerPrice,
+        resultPercent: evalRes.resultPercent,
+        note: evalRes.ambiguityNote,
+        occurredAt: checkedAt,
+      };
+      events.unshift(ev);
+      newEvents.push(ev);
+    }
+
+    return updatedSig;
   });
 
   if (changedIds.length > 0) {
     writeLocalJson(LS_SIGNALS_KEY, nextSignals);
     writeLocalJson(LS_EVENTS_KEY, events.slice(0, 50));
+    await Promise.all([
+      ...changedSignals.map((s) => updateSignalInSupabase(s.id, s)),
+      ...newEvents.map((ev) => insertEventToSupabase(ev)),
+    ]);
   }
 
   return {

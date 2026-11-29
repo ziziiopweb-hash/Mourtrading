@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { formatTimestamp } from '../lib/formatters.ts';
 
 function prefsKey(uid: string): string {
@@ -19,42 +18,52 @@ export function NotificationsPage() {
 
   useEffect(() => {
     if (!user) return;
-    apiFetch<{
-      preferences?: {
-        emailAlertsEnabled?: boolean;
-        priceAlertsEnabled?: boolean;
-        signalNotificationsEnabled?: boolean;
-      };
-    }>('/api/user/preferences')
-      .then((res) => {
-        if (res.preferences) {
-          setEmailAlertsEnabled(res.preferences.emailAlertsEnabled ?? true);
-          setPriceAlertsEnabled(res.preferences.priceAlertsEnabled ?? true);
-          setSignalNotificationsEnabled(res.preferences.signalNotificationsEnabled ?? true);
-        }
-      })
-      .catch(() => {
-        try {
-          const raw = localStorage.getItem(prefsKey(user.uid));
-          if (raw) {
-            const p = JSON.parse(raw) as Record<string, boolean>;
-            if (typeof p.emailAlertsEnabled === 'boolean') setEmailAlertsEnabled(p.emailAlertsEnabled);
-            if (typeof p.priceAlertsEnabled === 'boolean') setPriceAlertsEnabled(p.priceAlertsEnabled);
-            if (typeof p.signalNotificationsEnabled === 'boolean') setSignalNotificationsEnabled(p.signalNotificationsEnabled);
-          }
-        } catch {
-          // ignore
-        }
-      });
+    try {
+      const raw = localStorage.getItem(prefsKey(user.uid));
+      if (raw) {
+        const p = JSON.parse(raw) as Record<string, boolean>;
+        if (typeof p.emailAlertsEnabled === 'boolean') setEmailAlertsEnabled(p.emailAlertsEnabled);
+        if (typeof p.priceAlertsEnabled === 'boolean') setPriceAlertsEnabled(p.priceAlertsEnabled);
+        if (typeof p.signalNotificationsEnabled === 'boolean') setSignalNotificationsEnabled(p.signalNotificationsEnabled);
+      }
+    } catch {
+      // ignore
+    }
   }, [user]);
 
   const markRead = async (id: string) => {
-    await apiFetch(`/api/user/notifications/${id}/read`, { method: 'PATCH' }).catch(() => {});
+    if (!user) return;
+    try {
+      const key = `mourtrading_notifications_v1:${user.uid}`;
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Array<{ id: string; read: boolean }>;
+        localStorage.setItem(
+          key,
+          JSON.stringify(parsed.map((n) => (n.id === id ? { ...n, read: true } : n))),
+        );
+      }
+    } catch {
+      // ignore
+    }
     refreshNotifications();
   };
 
   const markAllRead = async () => {
-    await apiFetch('/api/user/notifications/read-all', { method: 'POST' }).catch(() => {});
+    if (!user) return;
+    try {
+      const key = `mourtrading_notifications_v1:${user.uid}`;
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Array<{ id: string; read: boolean }>;
+        localStorage.setItem(
+          key,
+          JSON.stringify(parsed.map((n) => ({ ...n, read: true }))),
+        );
+      }
+    } catch {
+      // ignore
+    }
     refreshNotifications();
   };
 
@@ -70,17 +79,6 @@ export function NotificationsPage() {
         localStorage.setItem(prefsKey(user.uid), JSON.stringify(payload));
       } catch {
         // ignore
-      }
-    }
-    try {
-      await apiFetch('/api/user/preferences', {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      });
-    } catch (err) {
-      if (!isEndpointUnavailableError(err)) {
-        setSavedMsg(err instanceof Error ? err.message : 'Failed to save preferences');
-        return;
       }
     }
     setSavedMsg(isAr ? 'تم حفظ تفضيلات الإشعارات.' : 'Notification preferences saved.');

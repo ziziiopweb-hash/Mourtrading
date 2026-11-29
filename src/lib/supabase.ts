@@ -21,8 +21,12 @@ function getInitialSupabaseUrl(): string {
 }
 
 function getInitialSupabaseKey(): string {
-  const envKey = (import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
-  return envKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
+  const envPub = (import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+  const envAnon = (
+    (import.meta.env as Record<string, string | undefined> | undefined)?.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  return envPub || envAnon || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 }
 
 let currentUrl = getInitialSupabaseUrl();
@@ -36,16 +40,19 @@ function buildClient(url: string, key: string): SupabaseClient {
       detectSessionInUrl: true,
       storageKey: 'mourtrading_supabase_auth',
     },
+    realtime: {
+      params: {
+        eventsPerSecond: 10,
+      },
+    },
   });
 }
 
 export let supabase: SupabaseClient = buildClient(currentUrl, currentKey);
 
-/**
- * Allows runtime public Supabase config loaded from /api/health to configure the browser client
- * when Vite build-time env vars aren't injected directly. Never accepts private service_role keys.
- */
-export function configurePublicSupabaseClient(config?: { url?: string; publishableKey?: string } | null): SupabaseClient {
+export function configurePublicSupabaseClient(
+  config?: { url?: string; publishableKey?: string } | null,
+): SupabaseClient {
   if (!config) return supabase;
   const nextUrl = isUsableUrl(config.url) ? config.url.trim() : currentUrl;
   const nextKey = (config.publishableKey || '').trim() || currentKey;

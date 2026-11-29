@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ClerkFailed, ClerkProvider, useAuth, useClerk, useUser } from '@clerk/react';
-import { apiFetch, registerIdTokenGetter } from '../lib/api.ts';
+import { registerIdTokenGetter } from '../lib/api.ts';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import {
   BINANCE_PUBLIC_WS_URLS,
   fetchDirectBinanceTickers,
@@ -8,7 +9,10 @@ import {
 } from '../lib/binancePublic.ts';
 import {
   checkLocalProByEmail,
+  fetchPlansConfig,
+  fetchUserProStatus,
   resolveProFromClerkMetadata,
+  subscribeToProRealtime,
 } from '../lib/proService.ts';
 import { getT } from '../i18n/translations.ts';
 import type {
@@ -144,18 +148,9 @@ function AppStateCore({
     }
   }, [language]);
 
-  const setLanguage = useCallback(
-    (lang: Language) => {
-      setLanguageState(lang);
-      if (user) {
-        apiFetch('/api/user/preferences', {
-          method: 'PUT',
-          body: JSON.stringify({ language: lang }),
-        }).catch(() => {});
-      }
-    },
-    [user],
-  );
+  const setLanguage = useCallback((lang: Language) => {
+    setLanguageState(lang);
+  }, []);
 
   // SPA navigation
   const navigate = useCallback((path: string) => {
@@ -181,58 +176,51 @@ function AppStateCore({
       return;
     }
     try {
-      const res = await apiFetch<{ notifications: AppNotification[] }>('/api/user/notifications');
-      setNotifications(res.notifications || []);
+      const raw = localStorage.getItem(`mourtrading_notifications_v1:${user.uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setNotifications(parsed as AppNotification[]);
+        }
+      }
     } catch {
-      // Ignore if unauthenticated
+      // Ignore storage error
     }
   }, [user]);
 
   const refreshSession = useCallback(async () => {
     setAuthLoading(true);
     try {
-      const healthRes = await apiFetch<{
-        readiness: ServiceReadiness;
-        clerkConfig: { publishableKey: string } | null;
-      }>('/api/health').catch(() => null);
-
-      if (healthRes) {
-        setReadiness(healthRes.readiness);
-        if (healthRes.clerkConfig?.publishableKey) {
-          onClerkPublishableKey(healthRes.clerkConfig.publishableKey);
-        }
+      const plansCfg = await fetchPlansConfig().catch(() => null);
+      if (plansCfg?.announcement) {
+        setAnnouncement(plansCfg.announcement);
       }
-
-      const [meRes, plansRes] = await Promise.all([
-        clerkSignedIn
-          ? apiFetch<{ authenticated: boolean; user: UserProfile | null; preferences?: { language?: Language } }>('/api/auth/me').catch(() => null)
-          : Promise.resolve(null),
-        apiFetch<{ config: { announcement?: string } }>('/api/user/plans').catch(() => ({ config: { announcement: '' } })),
-      ]);
-
-      setAnnouncement(plansRes.config?.announcement || '');
 
       if (clerkSignedIn && clerkUserId) {
         const now = new Date().toISOString();
-        const fallbackEmail = (clerkEmail || meRes?.user?.email || '').trim().toLowerCase();
+        const fallbackEmail = (clerkEmail || '').trim().toLowerCase();
         const resolvedName =
-          clerkDisplayName ||
-          meRes?.user?.displayName ||
-          (fallbackEmail ? fallbackEmail.split('@')[0] : 'Trader');
+          clerkDisplayName || (fallbackEmail ? fallbackEmail.split('@')[0] : 'Trader');
 
         const clerkMetaPro = resolveProFromClerkMetadata(clerkPublicMetadata);
         const localEmailPro = checkLocalProByEmail(fallbackEmail);
-        const serverIsPro = Boolean(meRes?.user?.isPro || meRes?.user?.plan === 'pro');
+        const supabasePro = fallbackEmail
+          ? await fetchUserProStatus(fallbackEmail).catch(() => null)
+          : null;
+
         const effectiveIsPro = Boolean(
-          clerkAdmin || serverIsPro || clerkMetaPro.isPro || localEmailPro.isPro,
+          clerkAdmin ||
+            supabasePro?.isPro ||
+            clerkMetaPro.isPro ||
+            localEmailPro.isPro,
         );
         const effectiveCycle: ProPlanCycle | undefined =
-          meRes?.user?.proCycle || clerkMetaPro.cycle || localEmailPro.cycle;
+          supabasePro?.cycle || clerkMetaPro.cycle || localEmailPro.cycle;
         const effectiveExpiresAt =
-          meRes?.user?.proExpiresAt ?? clerkMetaPro.expiresAt ?? localEmailPro.expiresAt ?? null;
+          supabasePro?.expiresAt ?? clerkMetaPro.expiresAt ?? localEmailPro.expiresAt ?? null;
 
         setUser({
-          uid: meRes?.user?.uid || clerkUserId,
+          uid: clerkUserId,
           clerkUserId,
           email: fallbackEmail,
           displayName: resolvedName,
@@ -241,15 +229,11 @@ function AppStateCore({
           isPro: effectiveIsPro,
           proCycle: effectiveCycle,
           proExpiresAt: effectiveExpiresAt,
-          status: meRes?.user?.status || 'active',
-          createdAt: meRes?.user?.createdAt || now,
+          status: 'active',
+          createdAt: now,
           updatedAt: now,
-          lastLoginAt: meRes?.user?.lastLoginAt || now,
+          lastLoginAt: now,
         });
-
-        if (meRes?.preferences?.language === 'en' || meRes?.preferences?.language === 'ar') {
-          setLanguageState(meRes.preferences.language);
-        }
 
         const currentPath = routeRef.current.split('?')[0];
         if (currentPath === '/login' || currentPath === '/register' || currentPath === '/verify-otp') {
@@ -257,10 +241,15 @@ function AppStateCore({
         }
 
         try {
-          const wl = await apiFetch<{ symbols: string[] }>('/api/user/watchlist');
-          if (Array.isArray(wl.symbols) && wl.symbols.length > 0) setWatchlist(wl.symbols);
+          const savedWl = localStorage.getItem(`mour_watchlist:${clerkUserId}`);
+          if (savedWl) {
+            const parsed = JSON.parse(savedWl);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              setWatchlist(parsed as string[]);
+            }
+          }
         } catch {
-          // ignore if backend unavailable
+          // Ignore storage error
         }
       } else {
         setUser(null);
@@ -280,19 +269,27 @@ function AppStateCore({
     clerkSignedIn,
     clerkUserId,
     navigate,
-    onClerkPublishableKey,
   ]);
 
-  // Initial health & Clerk session hydration
+  // Initial Clerk + Supabase Pro session hydration
   useEffect(() => {
     refreshSession();
   }, [clerkLoaded, clerkSignedIn, clerkUserId, clerkDisplayName, clerkAdmin, clerkPublicMetadata, refreshSession]);
 
+  // Real-time Supabase listener for Pro subscription approvals/revocations
+  useEffect(() => {
+    if (!clerkSignedIn || !clerkEmail) return;
+    const unsubscribe = subscribeToProRealtime(() => {
+      void refreshSession();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [clerkSignedIn, clerkEmail, refreshSession]);
+
   useEffect(() => {
     if (user) {
       refreshNotifications();
-      const timer = setInterval(refreshNotifications, 20_000);
-      return () => clearInterval(timer);
     }
   }, [user, refreshNotifications]);
 
@@ -473,14 +470,11 @@ function AppStateCore({
       setWatchlist(next);
       try {
         localStorage.setItem('mour_guest_watchlist', JSON.stringify(next));
+        if (user) {
+          localStorage.setItem(`mour_watchlist:${user.uid}`, JSON.stringify(next));
+        }
       } catch {
         // Ignore sandboxed storage restriction
-      }
-      if (user) {
-        await apiFetch('/api/user/watchlist', {
-          method: 'PUT',
-          body: JSON.stringify({ symbols: next }),
-        }).catch(() => {});
       }
     },
     [watchlist, user],
@@ -551,7 +545,7 @@ function ClerkRuntimeBridge({
   const { isLoaded: clerkUserLoaded, user: clerkUser } = useUser();
   const clerk = useClerk();
   const isClerkAdmin = Boolean(
-    isLoaded && clerkUserLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && clerkUserLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
   const getTokenRef = useRef(getToken);
   getTokenRef.current = getToken;

@@ -18,6 +18,7 @@ import {
   fetchUserProStatus,
   getDefaultPlansConfig,
   submitProEWalletRequest,
+  subscribeToProRealtime,
 } from '../lib/proService.ts';
 import type { AppConfig, ProPaymentRequest } from '../types/trading.ts';
 
@@ -51,12 +52,18 @@ export function PricingPage() {
   }, []);
 
   useEffect(() => {
-    if (user?.email) {
-      setPayerEmail((prev) => prev || user.email);
+    if (!user?.email) return;
+    setPayerEmail((prev) => prev || user.email);
+    const loadMyReqs = () => {
       fetchUserProStatus(user.email)
         .then((res) => setMyRequests(res.requests))
         .catch(() => {});
-    }
+    };
+    loadMyReqs();
+    const unsub = subscribeToProRealtime(loadMyReqs);
+    return () => {
+      unsub();
+    };
   }, [user]);
 
   const freeLimit = config.freeDailyAiLimit ?? 3;

@@ -15,6 +15,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatTimestamp } from '../lib/formatters.ts';
 import { CLERK_DARK_APPEARANCE } from './AuthPages.tsx';
 import { AdminQuickHub } from '../components/AdminQuickHub.tsx';
@@ -25,7 +26,7 @@ function ClerkAdminConsoleButton() {
   const { language, navigate } = useApp();
   const isAr = language === 'ar';
 
-  if (!isLoaded || !isSignedIn || user?.publicMetadata?.role !== 'admin') {
+  if (!isLoaded || !isAdminClerkUser(user, isSignedIn)) {
     return null;
   }
 
@@ -234,7 +235,7 @@ export function ProfilePage() {
                       : 'Unlocked: Unlimited AI analyses, Support/Resistance & Risk/Reward details, all Pro Signals, and TP/SL sound alerts.'}
                   </p>
                   <div className="text-[11px] font-mono-num text-[#E5C158]">
-                    {isSignedIn && user?.publicMetadata?.role === 'admin'
+                    {isAdminClerkUser(user, isSignedIn)
                       ? isAr
                         ? 'صلاحية المشرف الكاملة (Admin Auto-Pro)'
                         : 'Full Administrator Pro Access'
@@ -279,8 +280,8 @@ export function ProfilePage() {
 
           <ClerkAdminConsoleButton />
 
-          {isLoaded && isSignedIn && user?.publicMetadata?.role === 'admin' && (
-            <AdminQuickHub initialTab="PRO" />
+          {isLoaded && isAdminClerkUser(user, isSignedIn) && (
+            <AdminQuickHub initialTab="ALL" />
           )}
 
           <div className="bg-[#0D131F] border border-white/10 rounded-2xl p-4 sm:p-6 space-y-4">

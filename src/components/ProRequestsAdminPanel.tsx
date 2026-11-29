@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatTimestamp } from '../lib/formatters.ts';
 import { adminApproveProRequest, adminRejectProRequest } from '../lib/proService.ts';
 import type { ProPaymentRequest } from '../types/trading.ts';
@@ -33,7 +34,7 @@ export function ProRequestsAdminPanel({
 }: ProRequestsAdminPanelProps) {
   const { language, user: currentUser, refreshSession } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
-  const isAdmin = Boolean(isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin');
+  const isAdmin = Boolean(isLoaded && isAdminClerkUser(clerkUser, isSignedIn));
   const isAr = language === 'ar';
 
   const [filter, setFilter] = useState<StatusFilter>('ALL');

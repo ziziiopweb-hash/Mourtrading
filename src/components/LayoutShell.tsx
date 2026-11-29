@@ -23,7 +23,8 @@ import {
 } from 'lucide-react';
 import { Show, UserButton, useUser } from '@clerk/react';
 import { useApp } from '../contexts/AppContext.tsx';
-import { fetchAdminProSubscribers } from '../lib/proService.ts';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
+import { fetchAdminProSubscribers, subscribeToProRealtime } from '../lib/proService.ts';
 import { MourLogo } from './Logo.tsx';
 import { OfflineIndicator, PWAInstallBanner } from './PWAInstallPrompt.tsx';
 
@@ -45,7 +46,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const hasAdminMetadata = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
+    isLoaded && isAdminClerkUser(clerkUser, isSignedIn),
   );
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -58,14 +59,19 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
       return;
     }
     let active = true;
-    fetchAdminProSubscribers()
-      .then((res) => {
-        if (!active) return;
-        setPendingProCount((res.requests || []).filter((r) => r.status === 'PENDING').length);
-      })
-      .catch(() => {});
+    const refreshCount = () => {
+      fetchAdminProSubscribers()
+        .then((res) => {
+          if (!active) return;
+          setPendingProCount((res.requests || []).filter((r) => r.status === 'PENDING').length);
+        })
+        .catch(() => {});
+    };
+    refreshCount();
+    const unsub = subscribeToProRealtime(refreshCount);
     return () => {
       active = false;
+      unsub();
     };
   }, [hasAdminMetadata, currentPath]);
 

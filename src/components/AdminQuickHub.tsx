@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Crown,
+  Database,
   Radio,
   RefreshCw,
   ShieldCheck,
@@ -17,17 +18,20 @@ import {
   SignalsAdminManager,
 } from './SignalsAdminManager.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
+import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
 import {
   adminActivateProByEmail,
   adminDeactivateProByEmail,
   adminRenewProByEmail,
   fetchAdminProSubscribers,
+  subscribeToProRealtime,
 } from '../lib/proService.ts';
 import { isSignalMonitoringTerminal } from '../lib/signalEvaluator.ts';
 import {
   evaluateActiveSignalsNow,
   fetchAllSignals,
+  subscribeToSignalsRealtime,
   type SignalWithLive,
 } from '../lib/signalsService.ts';
 import type {
@@ -37,38 +41,37 @@ import type {
 } from '../types/trading.ts';
 
 interface AdminQuickHubProps {
-  initialTab?: 'SIGNALS' | 'PRO';
+  initialTab?: 'ALL' | 'SIGNALS' | 'PRO';
   showSignalsSection?: boolean;
 }
 
 export function AdminQuickHub({
-  initialTab = 'SIGNALS',
+  initialTab = 'ALL',
   showSignalsSection = true,
 }: AdminQuickHubProps) {
   const { language, navigate, tickerMap, user: currentUser, refreshSession } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
-  const isAdmin = Boolean(
-    isLoaded && isSignedIn && clerkUser?.publicMetadata?.role === 'admin',
-  );
+  const isAdmin = Boolean(isLoaded && isAdminClerkUser(clerkUser, isSignedIn));
   const isAr = language === 'ar';
 
-  const [activeTab, setActiveTab] = useState<'SIGNALS' | 'PRO'>(
+  const [activeTab, setActiveTab] = useState<'ALL' | 'SIGNALS' | 'PRO'>(
     showSignalsSection ? initialTab : 'PRO',
   );
 
   // Signals state
   const [signals, setSignals] = useState<SignalWithLive[]>([]);
-  const [backendAvailable, setBackendAvailable] = useState(true);
   const [signalsLoading, setSignalsLoading] = useState(false);
   const [checkingPrices, setCheckingPrices] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [signalNotice, setSignalNotice] = useState<string | null>(null);
   const [editingSignal, setEditingSignal] = useState<SignalWithLive | null>(null);
+  const [signalsSbConnected, setSignalsSbConnected] = useState<boolean | null>(null);
 
   // Pro state
   const [proRequests, setProRequests] = useState<ProPaymentRequest[]>([]);
   const [proSubscribers, setProSubscribers] = useState<ProSubscriptionRecord[]>([]);
   const [proLoading, setProLoading] = useState(false);
+  const [proSbConnected, setProSbConnected] = useState<boolean | null>(null);
   const [proEmail, setProEmail] = useState('');
   const [proCycle, setProCycle] = useState<ProPlanCycle>('monthly');
   const [proNote, setProNote] = useState('');
@@ -82,7 +85,7 @@ export function AdminQuickHub({
     try {
       const res = await fetchAllSignals();
       setSignals(res.signals || []);
-      setBackendAvailable(res.backendAvailable);
+      setSignalsSbConnected(res.supabaseConnected);
       if (res.lastEvaluatedAt) setLastCheckedAt(res.lastEvaluatedAt);
     } catch {
       // Ignore silent load errors
@@ -98,6 +101,7 @@ export function AdminQuickHub({
       const res = await fetchAdminProSubscribers();
       setProRequests(res.requests || []);
       setProSubscribers(res.subscribers || []);
+      setProSbConnected(res.supabaseConnected);
     } catch {
       // Ignore silent load errors
     } finally {
@@ -111,6 +115,20 @@ export function AdminQuickHub({
       loadSignals();
     }
     loadProData();
+
+    const unsubSignals = showSignalsSection
+      ? subscribeToSignalsRealtime(() => {
+          void loadSignals();
+        })
+      : () => {};
+    const unsubPro = subscribeToProRealtime(() => {
+      void loadProData();
+    });
+
+    return () => {
+      unsubSignals();
+      unsubPro();
+    };
   }, [isAdmin, showSignalsSection, loadSignals, loadProData]);
 
   const activeSignalsCount = useMemo(
@@ -130,14 +148,14 @@ export function AdminQuickHub({
     setCheckingPrices(true);
     setSignalNotice(null);
     try {
-      const res = await evaluateActiveSignalsNow(signals, tickerMap, backendAvailable);
+      const res = await evaluateActiveSignalsNow(signals, tickerMap, false);
       setSignals(res.signals);
       setLastCheckedAt(res.checkedAt);
       setSignalNotice(
         res.changedIds.length > 0
           ? isAr
-            ? `تم تحديث حالة ${res.changedIds.length} صفقة تلقائياً بناءً على السعر الحي.`
-            : `Updated ${res.changedIds.length} signal(s) from live price.`
+            ? `تم تحديث حالة ${res.changedIds.length} صفقة تلقائياً وحفظها في Supabase بناءً على السعر الحي.`
+            : `Updated ${res.changedIds.length} signal(s) in Supabase from live price.`
           : isAr
             ? 'تم فحص الأسعار الحية — لا توجد أهداف أو وقف خسارة مضروبة حالياً.'
             : 'Live prices checked — no new TP/SL hits.',
@@ -173,8 +191,8 @@ export function AdminQuickHub({
       }
       setProNotice(
         isAr
-          ? `تم تفعيل باقة Pro للبريد ${res.subscriber.email} بنجاح (30 يوماً / ${res.subscriber.cycle}).`
-          : `Pro activated for ${res.subscriber.email}.`,
+          ? `تم تفعيل باقة Pro للبريد ${res.subscriber.email} بنجاح وحفظه في Supabase (30 يوماً / ${res.subscriber.cycle}).`
+          : `Pro activated in Supabase for ${res.subscriber.email}.`,
       );
     } catch (err) {
       setProError(err instanceof Error ? err.message : 'Failed to activate Pro');
@@ -221,46 +239,76 @@ export function AdminQuickHub({
     }
   };
 
+  const showSignalsBlock = showSignalsSection && (activeTab === 'ALL' || activeTab === 'SIGNALS');
+  const showProBlock = activeTab === 'ALL' || activeTab === 'PRO';
+  const sbReady = signalsSbConnected !== false && proSbConnected !== false;
+
   return (
-    <section className="bg-[#0D131F]/90 border border-[#D4AF37]/40 rounded-2xl p-5 space-y-5 shadow-xl">
-      {/* Header & Navigation */}
+    <section className="bg-[#0D131F]/95 border border-[#D4AF37]/45 rounded-2xl p-5 space-y-6 shadow-xl">
+      {/* Header & Section Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3.5">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-base font-bold text-[#F8FAFC]">
+          <div className="flex flex-wrap items-center gap-2 text-base font-bold text-[#F8FAFC]">
             <ShieldCheck className="w-5 h-5 text-[#D4AF37]" />
             <span>
               {isAr
-                ? 'مركز تحكم المشرف — الإشارات وطلبات Pro'
-                : 'Admin Quick Control Hub — Signals & Pro Requests'}
+                ? 'لوحة تحكم المشرف — الصفقات وطلبات Pro (Supabase Realtime)'
+                : 'Admin Control Panel — Signals & Pro Requests (Supabase Realtime)'}
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                sbReady
+                  ? 'bg-[#10B981]/12 border-[#10B981]/35 text-[#10B981]'
+                  : 'bg-[#D4AF37]/12 border-[#D4AF37]/35 text-[#E5C158]'
+              }`}
+            >
+              <Database className="w-3 h-3" />
+              <span>
+                {sbReady
+                  ? isAr
+                    ? 'متصل بـ Supabase'
+                    : 'Supabase Live'
+                  : isAr
+                    ? 'بانتظار جداول Supabase'
+                    : 'Setup Supabase SQL'}
+              </span>
             </span>
           </div>
           <p className="text-xs text-slate-400">
             {isAr
-              ? 'متاح حصرياً للمشرف (Admin) لإضافة التوصيات، متابعة الأسعار الحية، ومراجعة طلبات اشتراك Pro وتفعيلها فوراً.'
-              : 'Exclusive Admin workspace to publish signals, monitor TP/SL hits, and approve Pro requests.'}
+              ? 'جميع التوصيات وطلبات الاشتراك تُحفظ مباشرة في قاعدة بيانات Supabase وتظهر لجميع المستخدمين في الوقت الفعلي.'
+              : 'All published signals and Pro subscription approvals sync directly via Supabase in real time.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {showSignalsSection && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('ALL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                activeTab === 'ALL'
+                  ? 'bg-[#D4AF37] text-[#070A0F]'
+                  : 'bg-[#070A0F] border border-white/12 text-slate-300 hover:text-white'
+              }`}
+            >
+              {isAr ? 'عرض القسمين' : 'Both Sections'}
+            </button>
+          )}
+
           {showSignalsSection && (
             <button
               type="button"
               onClick={() => setActiveTab('SIGNALS')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                 activeTab === 'SIGNALS'
                   ? 'bg-[#D4AF37] text-[#070A0F]'
                   : 'bg-[#070A0F] border border-white/12 text-slate-300 hover:text-white'
               }`}
             >
               <Signal className="w-3.5 h-3.5" />
-              <span>{isAr ? 'التوصيات والمتابعة التلقائية' : 'Signals & Monitor'}</span>
-              <span
-                className={`px-1.5 py-0.5 rounded text-[11px] font-mono-num ${
-                  activeTab === 'SIGNALS'
-                    ? 'bg-[#070A0F]/20 text-[#070A0F]'
-                    : 'bg-white/10 text-slate-200'
-                }`}
-              >
+              <span>{isAr ? 'الصفقات' : 'Signals'}</span>
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono-num bg-white/10">
                 {activeSignalsCount}
               </span>
             </button>
@@ -269,21 +317,17 @@ export function AdminQuickHub({
           <button
             type="button"
             onClick={() => setActiveTab('PRO')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'PRO'
                 ? 'bg-[#D4AF37] text-[#070A0F]'
                 : 'bg-[#070A0F] border border-white/12 text-slate-300 hover:text-white'
             }`}
           >
             <Wallet className="w-3.5 h-3.5" />
-            <span>{isAr ? 'طلبات اشتراك Pro' : 'Pro Requests'}</span>
+            <span>{isAr ? 'طلبات Pro' : 'Pro Requests'}</span>
             <span
-              className={`px-1.5 py-0.5 rounded text-[11px] font-mono-num ${
-                activeTab === 'PRO'
-                  ? 'bg-[#070A0F]/20 text-[#070A0F]'
-                  : pendingRequestsCount > 0
-                    ? 'bg-[#D4AF37] text-[#070A0F]'
-                    : 'bg-white/10 text-slate-200'
+              className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num ${
+                pendingRequestsCount > 0 ? 'bg-[#D4AF37] text-[#070A0F]' : 'bg-white/10'
               }`}
             >
               {pendingRequestsCount}
@@ -292,9 +336,35 @@ export function AdminQuickHub({
         </div>
       </div>
 
-      {/* Tab Content */}
-      {showSignalsSection && activeTab === 'SIGNALS' ? (
+      {!sbReady && (
+        <div className="p-3.5 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/35 text-xs text-[#E5C158] space-y-1">
+          <div className="font-bold">
+            {isAr
+              ? 'تنبيه قاعدة بيانات Supabase:'
+              : 'Supabase Table Notice:'}
+          </div>
+          <p className="text-slate-300">
+            {isAr
+              ? 'يرجى التأكد من تنفيذ ملف SQL الخاص بجداول signals و pro_requests و pro_subscriptions في Supabase SQL Editor، وضبط متغيرات البيئة VITE_SUPABASE_URL و VITE_SUPABASE_PUBLISHABLE_KEY.'
+              : 'Ensure the signals, pro_requests, and pro_subscriptions tables and RLS policies are applied in Supabase SQL Editor with valid VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY env vars.'}
+          </p>
+        </div>
+      )}
+
+      {/* SECTION 1: Publish & Manage Signals */}
+      {showSignalsBlock && (
         <div className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#E5C158] flex items-center gap-2">
+              <Signal className="w-4 h-4 text-[#D4AF37]" />
+              <span>
+                {isAr
+                  ? 'القسم الأول: نشر وإدارة الصفقات (Signals)'
+                  : 'Section 1: Publish & Manage Signals'}
+              </span>
+            </h3>
+          </div>
+
           <SignalsAdminManager
             onSignalCreated={(created) =>
               setSignals((prev) => [created, ...prev.filter((s) => s.id !== created.id)])
@@ -349,16 +419,16 @@ export function AdminQuickHub({
             </div>
           )}
 
-          {/* Compact Editable Signals List */}
+          {/* Editable Signals List */}
           <div className="bg-[#070A0F] border border-white/10 rounded-xl divide-y divide-white/8">
             {signals.length === 0 ? (
               <div className="p-5 text-center text-xs text-slate-400">
                 {isAr
-                  ? 'لا توجد توصيات منشورة بعد. استخدم النموذج أعلاه لنشر أول توصية.'
-                  : 'No published signals yet. Use the form above to publish one.'}
+                  ? 'لا توجد صفقات منشورة في جدول signals بعد.'
+                  : 'No published signals in Supabase yet.'}
               </div>
             ) : (
-              signals.slice(0, 6).map((sig) => {
+              signals.slice(0, 8).map((sig) => {
                 const livePrice = tickerMap.get(sig.symbol)?.lastPrice ?? sig.livePrice ?? null;
                 return (
                   <div key={sig.id} className="p-3.5 space-y-2 text-xs font-mono-num">
@@ -410,8 +480,20 @@ export function AdminQuickHub({
             }
           />
         </div>
-      ) : (
-        <div className="space-y-4">
+      )}
+
+      {/* SECTION 2: Pro Activation Requests & Subscriptions */}
+      {showProBlock && (
+        <div className="space-y-4 pt-2 border-t border-white/10">
+          <h3 className="text-sm font-bold text-[#E5C158] flex items-center gap-2">
+            <Wallet className="w-4 h-4 text-[#D4AF37]" />
+            <span>
+              {isAr
+                ? 'القسم الثاني: طلبات تفعيل Pro (جدول pro_requests و pro_subscriptions)'
+                : 'Section 2: Pro Activation Requests'}
+            </span>
+          </h3>
+
           {proError && (
             <div className="text-xs text-[#FCA5A5] bg-[#EF4444]/12 border border-[#EF4444]/35 rounded-xl px-3.5 py-2.5">
               {proError}
@@ -440,14 +522,14 @@ export function AdminQuickHub({
           {/* Manual 30-day Email Pro Activation */}
           <div className="bg-[#070A0F] border border-white/10 rounded-xl p-4 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
+              <h4 className="text-sm font-bold text-[#F8FAFC] flex items-center gap-2">
                 <Crown className="w-4 h-4 text-[#D4AF37]" />
                 <span>
                   {isAr
                     ? 'تفعيل يدوي لاشتراك Pro بالبريد الإلكتروني (30 يوماً)'
                     : 'Manual Pro Activation by Email (30 Days)'}
                 </span>
-              </h3>
+              </h4>
               <span className="text-[11px] font-mono-num text-[#E5C158]">
                 {isAr
                   ? `المشتركون النشطون: ${proSubscribers.filter((s) => s.isPro).length}`
@@ -525,7 +607,7 @@ export function AdminQuickHub({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/6">
-                    {proSubscribers.slice(0, 8).map((sub) => (
+                    {proSubscribers.slice(0, 10).map((sub) => (
                       <tr key={sub.id}>
                         <td className="py-2 px-3 text-slate-200" dir="ltr">
                           {sub.email}
@@ -538,7 +620,7 @@ export function AdminQuickHub({
                                 : 'bg-[#EF4444]/15 text-[#EF4444]'
                             }`}
                           >
-                            {sub.isPro ? (isAr ? 'نشط' : 'ACTIVE') : isAr ? 'متوقف' : 'INACTIVE'}
+                            {sub.isPro ? (isAr ? 'نشط' : 'ACTIVE') : isAr ? 'منتهي / متوقف' : 'INACTIVE'}
                           </span>
                         </td>
                         <td className="py-2 px-3 text-slate-400">
