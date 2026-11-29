@@ -150,13 +150,21 @@ export interface AiAnalysisReport {
   verifiedMarketFacts: string[];
   aiInterpretations: string[];
   needsUserConfirmation?: boolean;
-  recognizedChartInfo?: {
-    coin?: string;
-    pair?: string;
-    timeframe?: string;
-    confidence?: string;
-  };
+  recognizedChartInfo?: ChartRecognizedInfo;
   createdAt: string;
+}
+
+export type ChartDetectionStatus = 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE';
+
+export interface ChartRecognizedInfo {
+  coin?: string;
+  pair?: string;
+  pairStatus?: ChartDetectionStatus;
+  timeframe?: string;
+  normalizedTimeframe?: Timeframe | '';
+  timeframeStatus?: ChartDetectionStatus;
+  confidence?: string;
+  visualObservations?: string;
 }
 
 export type SignalStatus =

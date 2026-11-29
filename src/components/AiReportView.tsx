@@ -38,16 +38,119 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
           ? 'WAIT — انتظار تأكيد إضافي'
           : 'WAIT — Await Confirmation';
 
+  const recInfo = report.recognizedChartInfo;
+  const isVision = report.analysisType === 'vision';
+  const detectedPair =
+    recInfo?.pairStatus === 'NOT_VISIBLE'
+      ? ''
+      : recInfo?.pair || (report.symbol !== 'UNKNOWN' ? report.symbol : '');
+  const pairStatus =
+    recInfo?.pairStatus ||
+    (detectedPair
+      ? recInfo?.confidence === 'HIGH'
+        ? 'CONFIRMED'
+        : 'ESTIMATED'
+      : 'NOT_VISIBLE');
+
+  const detectedTf =
+    recInfo?.timeframeStatus === 'NOT_VISIBLE'
+      ? ''
+      : recInfo?.timeframe || '';
+  const tfStatus =
+    recInfo?.timeframeStatus ||
+    (detectedTf
+      ? recInfo?.confidence === 'HIGH'
+        ? 'CONFIRMED'
+        : 'ESTIMATED'
+      : 'NOT_VISIBLE');
+
+  const renderClarityTag = (status: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE') => {
+    if (status === 'CONFIRMED') {
+      return (
+        <span className="px-2 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/35 text-[10px] font-bold text-[#10B981]">
+          {isAr ? 'تعرّف مؤكد' : 'Confirmed'}
+        </span>
+      );
+    }
+    if (status === 'ESTIMATED') {
+      return (
+        <span className="px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[10px] font-bold text-[#E5C158]">
+          {isAr ? 'تعرّف تقديري (النص صغير أو مقصوص)' : 'Estimated (small/cropped text)'}
+        </span>
+      );
+    }
+    return (
+      <span className="px-2 py-0.5 rounded-md bg-white/8 border border-white/15 text-[10px] font-semibold text-slate-300">
+        {isAr ? 'اعتماد على الشارت المرئي فقط' : 'Visual chart only'}
+      </span>
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Header Verdict Banner */}
       <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-4">
+        {isVision && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-4 border-b border-white/10">
+            <div className="rounded-xl bg-[#070A0F] border border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-slate-400">
+                  {isAr ? 'الزوج المكتشف:' : 'Detected Pair:'}
+                </div>
+                <div
+                  className={`text-sm font-bold mt-0.5 font-mono-num ${
+                    detectedPair ? 'text-[#F8FAFC]' : 'text-amber-300'
+                  }`}
+                >
+                  {detectedPair ||
+                    (isAr ? 'غير ظاهر بوضوح في الصورة' : 'Not clearly visible in image')}
+                </div>
+                {report.symbol !== 'UNKNOWN' && report.symbol !== detectedPair && (
+                  <div className="text-[11px] text-slate-400 mt-0.5 font-mono-num">
+                    {isAr ? `الزوج المعتمد للتحليل: ${report.symbol}` : `Analyzed as: ${report.symbol}`}
+                  </div>
+                )}
+              </div>
+              {renderClarityTag(pairStatus)}
+            </div>
+
+            <div className="rounded-xl bg-[#070A0F] border border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] text-slate-400">
+                  {isAr ? 'الإطار الزمني المكتشف:' : 'Detected Timeframe:'}
+                </div>
+                <div
+                  className={`text-sm font-bold mt-0.5 font-mono-num ${
+                    detectedTf ? 'text-[#F8FAFC]' : 'text-amber-300'
+                  }`}
+                >
+                  {detectedTf ||
+                    (isAr ? 'غير ظاهر بوضوح في الصورة' : 'Not clearly visible in image')}
+                </div>
+              </div>
+              {renderClarityTag(tfStatus)}
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-slate-400">
-              <span className="font-mono-num text-[#D4AF37] font-semibold">{report.symbol}</span>
+              <span className="font-mono-num text-[#D4AF37] font-semibold">
+                {report.symbol === 'UNKNOWN'
+                  ? isAr
+                    ? 'غير ظاهر بوضوح'
+                    : 'Not visible'
+                  : report.symbol}
+              </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono-num uppercase">{report.timeframe}</span>
+              <span className="font-mono-num uppercase">
+                {isVision && tfStatus === 'NOT_VISIBLE' && !detectedTf
+                  ? isAr
+                    ? 'فريم غير ظاهر'
+                    : 'TF unclear'
+                  : report.timeframe}
+              </span>
               <span aria-hidden="true">·</span>
               <span>{report.dataSource}</span>
               <span aria-hidden="true">·</span>
@@ -57,7 +160,11 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
               </span>
             </div>
             <h2 className="text-xl font-bold text-[#F8FAFC]">
-              {report.coinName} ({report.symbol})
+              {report.symbol === 'UNKNOWN'
+                ? isAr
+                  ? 'تحليل بصري للشارت (الزوج غير ظاهر بوضوح في الصورة)'
+                  : 'Visual Chart Analysis (Pair not clearly visible)'
+                : `${report.coinName} (${report.symbol})`}
             </h2>
             <div className="flex flex-wrap items-center gap-4 text-sm text-slate-300 pt-1">
               <span>
@@ -87,8 +194,8 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
               {isAr
-                ? 'التعرف على صورة الشارت غير مؤكد تماماً. يرجى تأكيد الزوج والإطار الزمني أعلاه وإعادة التحليل للحصول على تحقق سعري حي.'
-                : 'Chart symbol recognition has low certainty. Please confirm the pair and timeframe above and re-run for live price verification.'}
+                ? 'لم يتم تأكيد الزوج من الصورة بشكل كامل، لذا اعتمد التحليل على ما هو مرئي في الشارت فقط. يمكنك كتابة الزوج أعلاه وإعادة التحليل للحصول على تحقق سعري حي.'
+                : 'Pair recognition from the screenshot is unconfirmed, so this analysis relies on visible chart structure only. Confirm the pair above to cross-check live prices.'}
             </span>
           </div>
         )}

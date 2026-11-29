@@ -307,27 +307,128 @@ CRITICAL RULES:
   };
 }
 
-export async function runChartVisionAnalysis(params: {
-  imageBase64: string;
-  mimeType: string;
-  confirmedSymbol?: string;
-  confirmedTimeframe?: Timeframe;
-  language: Language;
-}): Promise<AiAnalysisReport> {
-  const ai = getAiClient();
-  const isAr = params.language === 'ar';
+const VALID_VISION_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 
-  // Step 1: Identify coin, pair, and timeframe from the uploaded screenshot
+function normalizeDetectedPair(raw?: string): string {
+  if (!raw) return '';
+  let cleaned = raw.trim().toUpperCase();
+  if (!cleaned) return '';
+  if (
+    cleaned === 'UNKNOWN' ||
+    cleaned === 'NONE' ||
+    cleaned === 'N/A' ||
+    cleaned === 'NOT_VISIBLE' ||
+    cleaned === 'NOT VISIBLE' ||
+    cleaned === 'UNCLEAR' ||
+    cleaned === 'CRYPTO' ||
+    cleaned === 'CHART'
+  ) {
+    return '';
+  }
+  cleaned = cleaned.replace(/\.P$/i, '').replace(/[^A-Z0-9]/g, '');
+  if (cleaned.length < 3 || cleaned.length > 20) return '';
+  return cleaned;
+}
+
+function normalizeDetectedTimeframe(raw?: string): {
+  display: string;
+  selectValue: Timeframe | '';
+} {
+  if (!raw) return { display: '', selectValue: '' };
+  const s = raw.trim();
+  const low = s.toLowerCase().replace(/\s+/g, '');
+  if (
+    !low ||
+    low === 'unknown' ||
+    low === 'none' ||
+    low === 'n/a' ||
+    low === 'not_visible' ||
+    low === 'notvisible' ||
+    low === 'unclear'
+  ) {
+    return { display: '', selectValue: '' };
+  }
+
+  const aliasMap: Record<string, Timeframe> = {
+    '1': '1m',
+    '1m': '1m',
+    '1min': '1m',
+    '5': '5m',
+    '5m': '5m',
+    '5min': '5m',
+    '15': '15m',
+    '15m': '15m',
+    '15min': '15m',
+    '60': '1h',
+    '60m': '1h',
+    '1h': '1h',
+    '1hr': '1h',
+    '1hour': '1h',
+    '240': '4h',
+    '240m': '4h',
+    '4h': '4h',
+    '4hr': '4h',
+    '4hours': '4h',
+    'd': '1d',
+    '1d': '1d',
+    'day': '1d',
+    'daily': '1d',
+    'w': '1w',
+    '1w': '1w',
+    'wk': '1w',
+    'week': '1w',
+    'weekly': '1w',
+  };
+
+  if (aliasMap[low]) {
+    const tf = aliasMap[low];
+    const display = tf === '1d' ? '1D' : tf === '1w' ? '1W' : tf;
+    return { display, selectValue: tf };
+  }
+
+  // Keep other exact visible chart intervals (e.g., 3m, 30m, 2h, 6h, 12h) cleanly for display
+  if (/^(3m|30m|2h|3h|6h|8h|12h|1M)$/i.test(s)) {
+    const nearest: Timeframe =
+      low === '3m'
+        ? '5m'
+        : low === '30m'
+          ? '15m'
+          : low === '2h' || low === '3h'
+            ? '1h'
+            : low === '6h' || low === '8h' || low === '12h'
+              ? '4h'
+              : '1w';
+    return { display: s, selectValue: nearest };
+  }
+
+  return { display: '', selectValue: '' };
+}
+
+export async function detectChartMetadataFromImage(params: {
+  imageBase64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  language?: Language;
+}) {
+  const ai = getAiClient();
+
   const recognizeSchema = {
     type: Type.OBJECT,
     properties: {
       coin: { type: Type.STRING },
       pair: { type: Type.STRING },
+      pairStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
       timeframe: { type: Type.STRING },
-      certainty: { type: Type.STRING, enum: ['HIGH', 'MEDIUM', 'LOW'] },
+      timeframeStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
       visualObservations: { type: Type.STRING },
     },
-    required: ['coin', 'pair', 'timeframe', 'certainty', 'visualObservations'],
+    required: [
+      'coin',
+      'pair',
+      'pairStatus',
+      'timeframe',
+      'timeframeStatus',
+      'visualObservations',
+    ],
   };
 
   const recognizeRes = await ai.models.generateContent({
@@ -341,48 +442,127 @@ export async function runChartVisionAnalysis(params: {
           },
         },
         {
-          text: `Inspect this crypto candlestick chart screenshot. Identify the coin, Spot pair (e.g. BTCUSDT), and timeframe (1m, 5m, 15m, 1h, 4h, 1d, 1w). If uncertain, set certainty to LOW.${
-            params.confirmedSymbol ? ` User provided confirmation symbol: ${params.confirmedSymbol}.` : ''
-          }${params.confirmedTimeframe ? ` User provided timeframe: ${params.confirmedTimeframe}.` : ''}`,
+          text: `Inspect this crypto candlestick chart screenshot carefully (top header, chart watermark, exchange label, timeframe bar, price scale, and axis timestamps).
+1. Identify the coin name and exact Spot trading pair (e.g. BTCUSDT, ETHUSDT, PEPEUSDT, SOLUSDT). Normalize separators like BTC/USDT or BTC-USDT to BTCUSDT.
+   - Set pairStatus="CONFIRMED" ONLY if the pair/symbol is clearly readable in the image.
+   - Set pairStatus="ESTIMATED" if the text is small, blurry, partially cropped, or only the base coin name/logo is visible (e.g., only "BTC" or "PEPE" visible).
+   - Set pairStatus="NOT_VISIBLE" and return pair="" if no coin or symbol appears clearly anywhere in the image. NEVER guess a pair like BTCUSDT when unseen.
+2. Identify the exact chart timeframe (1m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1d, 1w). Map "D"/"Daily" -> "1d", "W"/"Weekly" -> "1w", "60" -> "1h", "240" -> "4h".
+   - Set timeframeStatus="CONFIRMED" ONLY if the timeframe label is clearly readable in the image.
+   - Set timeframeStatus="ESTIMATED" if the text is tiny, cropped, blurry, or estimated from candle date/time intervals on the X-axis.
+   - Set timeframeStatus="NOT_VISIBLE" and return timeframe="" if the timeframe is not clearly visible. NEVER default to "1h" when unseen.
+3. Briefly summarize visualObservations (${params.language === 'en' ? 'in English' : 'in Arabic'}).`,
         },
       ],
     },
     config: {
       responseMimeType: 'application/json',
       responseSchema: recognizeSchema,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     },
   });
 
   const rec = JSON.parse((recognizeRes.text ?? '{}').trim()) as {
     coin?: string;
     pair?: string;
+    pairStatus?: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE';
     timeframe?: string;
-    certainty?: 'HIGH' | 'MEDIUM' | 'LOW';
+    timeframeStatus?: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE';
     visualObservations?: string;
   };
 
-  const resolvedPair = (params.confirmedSymbol || rec.pair || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  const validTimeframes: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
-  const normTf = (params.confirmedTimeframe || rec.timeframe || '1h').toLowerCase() as Timeframe;
-  const resolvedTf: Timeframe = validTimeframes.includes(normTf) ? normTf : '1h';
+  const cleanPair = normalizeDetectedPair(rec.pair);
+  const pairStatus: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE' = !cleanPair
+    ? 'NOT_VISIBLE'
+    : rec.pairStatus === 'CONFIRMED' || rec.pairStatus === 'ESTIMATED'
+      ? rec.pairStatus
+      : 'ESTIMATED';
 
-  const needsUserConfirmation = !params.confirmedSymbol && (rec.certainty === 'LOW' || !resolvedPair);
+  const tfNorm = normalizeDetectedTimeframe(rec.timeframe);
+  const timeframeStatus: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE' = !tfNorm.display
+    ? 'NOT_VISIBLE'
+    : rec.timeframeStatus === 'CONFIRMED' || rec.timeframeStatus === 'ESTIMATED'
+      ? rec.timeframeStatus
+      : 'ESTIMATED';
 
-  // Attempt live Binance cross-verification if we have a symbol
-  let ticker = resolvedPair ? await binanceMarket.getTickerBySymbol(resolvedPair).catch(() => null) : null;
-  let candles = ticker ? await binanceMarket.getKlines(resolvedPair, resolvedTf, 200).catch(() => []) : [];
-  const summary = ticker && candles.length >= 30 ? summarizeIndicators(resolvedPair, resolvedTf, candles) : null;
+  const confidence: 'HIGH' | 'MEDIUM' | 'LOW' =
+    pairStatus === 'CONFIRMED' && timeframeStatus === 'CONFIRMED'
+      ? 'HIGH'
+      : pairStatus === 'NOT_VISIBLE' && timeframeStatus === 'NOT_VISIBLE'
+        ? 'LOW'
+        : 'MEDIUM';
+
+  return {
+    coin: cleanPair ? String(rec.coin || '').trim() : '',
+    pair: pairStatus === 'NOT_VISIBLE' ? '' : cleanPair,
+    pairStatus,
+    timeframe: timeframeStatus === 'NOT_VISIBLE' ? '' : tfNorm.display,
+    normalizedTimeframe: timeframeStatus === 'NOT_VISIBLE' ? ('' as const) : tfNorm.selectValue,
+    timeframeStatus,
+    confidence,
+    visualObservations: String(rec.visualObservations || '').trim(),
+  };
+}
+
+export async function runChartVisionAnalysis(params: {
+  imageBase64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  confirmedSymbol?: string;
+  confirmedTimeframe?: Timeframe;
+  language: Language;
+}): Promise<AiAnalysisReport> {
+  const ai = getAiClient();
+  const isAr = params.language === 'ar';
+
+  // Step 1: Detect coin, pair, and timeframe strictly from the uploaded screenshot
+  const rec = await detectChartMetadataFromImage({
+    imageBase64: params.imageBase64,
+    mimeType: params.mimeType,
+    language: params.language,
+  });
+
+  const userConfirmedPair = normalizeDetectedPair(params.confirmedSymbol);
+  const resolvedPair = userConfirmedPair || rec.pair;
+  const userConfirmedTf =
+    params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
+      ? params.confirmedTimeframe
+      : '';
+  const resolvedTf: Timeframe =
+    userConfirmedTf || (rec.normalizedTimeframe || '1h');
+
+  const needsUserConfirmation =
+    !userConfirmedPair && (rec.pairStatus !== 'CONFIRMED' || !resolvedPair);
+
+  // Attempt live Binance cross-verification only when a pair exists
+  const ticker = resolvedPair
+    ? await binanceMarket.getTickerBySymbol(resolvedPair).catch(() => null)
+    : null;
+  const candles = ticker
+    ? await binanceMarket.getKlines(resolvedPair, resolvedTf, 200).catch(() => [])
+    : [];
+  const summary =
+    ticker && candles.length >= 30
+      ? summarizeIndicators(resolvedPair, resolvedTf, candles)
+      : null;
 
   const dataTimestamp = new Date().toISOString();
   const promptText = `Analyze the uploaded chart image together with ${
     ticker && summary
       ? `VERIFIED LIVE BINANCE DATA: ${JSON.stringify({
           pair: resolvedPair,
+          timeframeUsed: resolvedTf,
+          detectedPairFromImage: rec.pair || 'NOT_VISIBLE',
+          pairStatus: rec.pairStatus,
+          detectedTimeframeFromImage: rec.timeframe || 'NOT_VISIBLE',
+          timeframeStatus: rec.timeframeStatus,
           verifiedPrice: ticker.lastPrice,
           indicators: summary,
           visualNote: rec.visualObservations,
         })}`
-      : `ONLY visual observations (${rec.visualObservations || 'chart image'}). Live Binance verification unavailable or symbol uncertain (${resolvedPair || 'unknown'}). Since live market verification is missing or uncertain, you MUST set verdict to WAIT or AVOID and clearly warn about unverified levels!`
+      : `ONLY visual chart observations (${rec.visualObservations || 'chart image'}).
+Pair detection status: ${rec.pairStatus} (${rec.pair || 'NOT_VISIBLE'}).
+Timeframe detection status: ${rec.timeframeStatus} (${rec.timeframe || 'NOT_VISIBLE'}).
+Since live market verification is unavailable or the symbol/timeframe is not clearly visible, DO NOT guess or fabricate missing symbols, timeframes, or unverified exact numbers. Base your entire technical analysis strictly on the visible candlestick structure, trend, chart patterns, visible support/resistance zones, and momentum shown in the image, and set verdict to WAIT or AVOID.`
   }
 Respond in ${isAr ? 'Arabic' : 'English'}.`;
 
@@ -401,7 +581,7 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     },
     config: {
       systemInstruction:
-        'You are Mour AI Vision Analyst. Combine visual chart structure with verified Binance data if available. Never fabricate live prices. Clearly state when symbol recognition is uncertain.',
+        'You are Mour AI Vision Analyst. Combine visual chart structure with verified Binance data if available. Never fabricate live prices, symbols, or timeframes. When pair or timeframe is not visible in the image, analyze strictly what is visually observable on the chart.',
       responseMimeType: 'application/json',
       responseSchema: analysisResponseSchema,
     },
@@ -415,7 +595,14 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
       ? sanitizePriceLevels(parsed, verifiedPrice, summary)
       : {
           verdict: 'WAIT' as const,
-          entryZone: { justified: false, low: null, high: null, note: isAr ? 'مطلوب تأكيد الزوج والسعر الحي قبل الدخول.' : 'Pair confirmation and live price verification required.' },
+          entryZone: {
+            justified: false,
+            low: null,
+            high: null,
+            note: isAr
+              ? 'التحليل مبني على ما هو مرئي في الشارت فقط — يُنصح بتأكيد الزوج والإطار الزمني قبل اتخاذ قرار دخول.'
+              : 'Analysis is based on visible chart structure only — confirm pair and timeframe before entering.',
+          },
           tp1: null,
           tp2: null,
           tp3: null,
@@ -424,7 +611,7 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
           riskRewardRatio: null,
           potentialProfitPercent: { tp1: null, tp2: null, tp3: null },
           potentialLossPercent: null,
-          confidenceScore: Math.min(45, Number(parsed.confidenceScore || 35)),
+          confidenceScore: Math.min(55, Number(parsed.confidenceScore || 40)),
           supportLevels: [],
           resistanceLevels: [],
         };
@@ -432,12 +619,19 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
   return {
     id: `aiv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
     symbol: resolvedPair || 'UNKNOWN',
-    coinName: String(parsed.coinName || rec.coin || resolvedPair || 'Unknown'),
+    coinName: String(
+      parsed.coinName ||
+        rec.coin ||
+        resolvedPair ||
+        (isAr ? 'غير ظاهر بوضوح في الصورة' : 'Not clearly visible'),
+    ),
     timeframe: resolvedTf,
     analysisType: 'vision',
     verdict: needsUserConfirmation ? 'WAIT' : sanitized.verdict,
     verifiedPrice,
-    dataSource: ticker ? 'Chart Screenshot + Binance Spot Verified' : 'Chart Screenshot Only (Unverified Live Price)',
+    dataSource: ticker
+      ? 'Chart Screenshot + Binance Spot Verified'
+      : 'Chart Screenshot Only (Visual Structure)',
     dataTimestamp,
     overallDirection: String(parsed.overallDirection || 'NEUTRAL'),
     trendStrength: String(parsed.trendStrength || 'UNCERTAIN'),
@@ -468,8 +662,12 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     recognizedChartInfo: {
       coin: rec.coin,
       pair: rec.pair,
+      pairStatus: rec.pairStatus,
       timeframe: rec.timeframe,
-      confidence: rec.certainty,
+      normalizedTimeframe: rec.normalizedTimeframe,
+      timeframeStatus: rec.timeframeStatus,
+      confidence: rec.confidence,
+      visualObservations: rec.visualObservations,
     },
     createdAt: new Date().toISOString(),
   };

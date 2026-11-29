@@ -12,7 +12,11 @@ import {
   getUserAiQuota,
   saveUserAiAnalysis,
 } from '../services/dataStore.ts';
-import { runChartVisionAnalysis, runMarketAnalysis } from '../services/mourAi.ts';
+import {
+  detectChartMetadataFromImage,
+  runChartVisionAnalysis,
+  runMarketAnalysis,
+} from '../services/mourAi.ts';
 import type { AiAnalysisReport } from '../../src/types/trading.ts';
 
 const router = Router();
@@ -27,6 +31,12 @@ const aiLimiter = createRateLimiter({
 const marketAnalyzeSchema = z.object({
   symbol: z.string().trim().min(4).max(20).regex(/^[a-zA-Z0-9]+$/),
   timeframe: z.enum(['1m', '5m', '15m', '1h', '4h', '1d', '1w']).default('1h'),
+  language: z.enum(['ar', 'en']).default('ar'),
+});
+
+const visionDetectSchema = z.object({
+  imageBase64: z.string().min(100).max(7_000_000),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
   language: z.enum(['ar', 'en']).default('ar'),
 });
 
@@ -144,6 +154,40 @@ router.post('/analyze', requireAuth, aiLimiter, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'AI analysis failed' });
+  }
+});
+
+router.post('/detect-chart', requireAuth, aiLimiter, async (req, res) => {
+  if (!isGeminiConfigured()) {
+    res.status(503).json({
+      error: 'Gemini AI is not configured. Missing environment variable: GEMINI_API_KEY',
+      code: 'SERVICE_NOT_CONFIGURED',
+      missingVars: ['GEMINI_API_KEY'],
+    });
+    return;
+  }
+  if (!isClerkConfigured()) {
+    res.status(503).json({
+      error: 'Clerk authentication credentials are not configured.',
+      code: 'SERVICE_NOT_CONFIGURED',
+      missingVars: getMissingClerkVars(),
+    });
+    return;
+  }
+
+  const parsed = visionDetectSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chart image upload' });
+    return;
+  }
+
+  try {
+    const detected = await detectChartMetadataFromImage(parsed.data);
+    res.json({ detected });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Chart detection failed',
+    });
   }
 });
 
