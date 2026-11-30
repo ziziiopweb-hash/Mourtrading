@@ -6,17 +6,15 @@ import {defineConfig, loadEnv} from 'vite';
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const geminiKey = (
-    env.VITE_GEMINI_API_KEY ||
-    env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    ''
-  ).trim();
+  const viteGeminiKey = (env.VITE_GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
+  const plainGeminiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
+  const geminiKey = viteGeminiKey || plainGeminiKey;
 
   return {
     define: {
       __MOUR_GEMINI_API_KEY__: JSON.stringify(geminiKey),
+      'import.meta.env.GEMINI_API_KEY': JSON.stringify(plainGeminiKey || geminiKey),
+      'process.env.GEMINI_API_KEY': JSON.stringify(plainGeminiKey || geminiKey),
     },
     plugins: [
       react(),

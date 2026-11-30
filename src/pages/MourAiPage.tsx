@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Crown, History, Infinity as InfinityIcon, ScanLine } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
-import { ConfigNotice } from '../components/ConfigNotice.tsx';
+import { GeminiKeySetupNotice } from '../components/GeminiKeySetupNotice.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import { formatTimestamp } from '../lib/formatters.ts';
 import {
+  GEMINI_KEY_UPDATED_EVENT,
   getBrowserAiQuota,
   hasBrowserGeminiKey,
   recordBrowserAiUsage,
@@ -20,7 +21,21 @@ export function MourAiPage() {
   const { language, t, navigate, user, isPro, isAdmin, tickers, route } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
-  const geminiReady = hasBrowserGeminiKey();
+  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
+
+  useEffect(() => {
+    const syncKey = () => {
+      const ready = hasBrowserGeminiKey();
+      setGeminiReady(ready);
+      if (ready) setError(null);
+    };
+    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   const initialSymbol =
     new URLSearchParams(route.split('?')[1] || '').get('symbol')?.toUpperCase() || 'BTCUSDT';
@@ -56,11 +71,12 @@ export function MourAiPage() {
       navigate('/login');
       return;
     }
-    if (!geminiReady) {
+    if (!hasBrowserGeminiKey()) {
+      setGeminiReady(false);
       setError(
         isAr
-          ? 'يرجى ضبط مفتاح VITE_GEMINI_API_KEY أو GEMINI_API_KEY لتشغيل التحليل.'
-          : 'Please configure VITE_GEMINI_API_KEY or GEMINI_API_KEY.',
+          ? 'يرجى لصق مفتاح Gemini API في الخانة أعلاه أو ضبط VITE_GEMINI_API_KEY لتشغيل التحليل.'
+          : 'Please paste your Gemini API key above or configure VITE_GEMINI_API_KEY.',
       );
       return;
     }
@@ -136,14 +152,17 @@ export function MourAiPage() {
       </div>
 
       {!geminiReady && (
-        <ConfigNotice
-          title={isAr ? 'يتطلب توفير مفتاح Gemini AI' : 'Gemini AI Key Required'}
+        <GeminiKeySetupNotice
+          title={isAr ? 'مفتاح Gemini AI غير متوفر' : 'Gemini AI Key Missing'}
           message={
             isAr
-              ? 'يعمل المحلل مباشرة عبر المتصفح باستخدام مفتاح البيئة VITE_GEMINI_API_KEY أو GEMINI_API_KEY.'
-              : 'Mour AI runs directly in the browser using VITE_GEMINI_API_KEY or GEMINI_API_KEY.'
+              ? 'يعمل المحلل مباشرة عبر المتصفح باستخدام مفتاح البيئة VITE_GEMINI_API_KEY أو GEMINI_API_KEY، أو يمكنك لصق المفتاح هنا لحفظه وتفعيله فوراً.'
+              : 'Mour AI runs directly in the browser using VITE_GEMINI_API_KEY or GEMINI_API_KEY, or paste your key here to save and activate immediately.'
           }
-          missingVars={['VITE_GEMINI_API_KEY', 'GEMINI_API_KEY']}
+          onActivated={() => {
+            setGeminiReady(true);
+            setError(null);
+          }}
         />
       )}
 

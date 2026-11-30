@@ -10,9 +10,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
-import { ConfigNotice } from '../components/ConfigNotice.tsx';
+import { GeminiKeySetupNotice } from '../components/GeminiKeySetupNotice.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import {
+  GEMINI_KEY_UPDATED_EVENT,
   detectChartMetadataBrowser,
   getBrowserAiQuota,
   hasBrowserGeminiKey,
@@ -43,7 +44,24 @@ export function ChartVisionPage() {
   const { language, t, navigate, route, user, isPro, isAdmin } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
-  const geminiReady = hasBrowserGeminiKey();
+  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
+
+  useEffect(() => {
+    const syncKey = () => {
+      const ready = hasBrowserGeminiKey();
+      setGeminiReady(ready);
+      if (ready) {
+        setDetectWarning(null);
+        setError(null);
+      }
+    };
+    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   const initialSymbolParam = useMemo(() => {
     const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
@@ -130,11 +148,11 @@ export function ChartVisionPage() {
     base64: string,
     imgMime: 'image/png' | 'image/jpeg' | 'image/webp',
   ) => {
-    if (!geminiReady) {
+    if (!hasBrowserGeminiKey()) {
       setDetectWarning(
         isAr
-          ? 'مفتاح Gemini AI غير مضبوط في متغيرات البيئة — يمكنك كتابة الزوج والإطار يدوياً.'
-          : 'Gemini API key is not configured — enter pair and timeframe manually.',
+          ? 'مفتاح Gemini AI غير مضبوط — الصق المفتاح أعلاه أو اكتب الزوج والإطار يدوياً.'
+          : 'Gemini API key is not configured — paste your key above or enter pair/timeframe manually.',
       );
       return;
     }
@@ -209,11 +227,12 @@ export function ChartVisionPage() {
       navigate('/login');
       return;
     }
-    if (!geminiReady) {
+    if (!hasBrowserGeminiKey()) {
+      setGeminiReady(false);
       setError(
         isAr
-          ? 'يرجى ضبط مفتاح VITE_GEMINI_API_KEY أو GEMINI_API_KEY لتشغيل المحلل.'
-          : 'Please configure VITE_GEMINI_API_KEY or GEMINI_API_KEY to run the Analyzer.',
+          ? 'يرجى لصق مفتاح Gemini API في الخانة أعلاه أو ضبط VITE_GEMINI_API_KEY لتشغيل المحلل.'
+          : 'Please paste your Gemini API key above or configure VITE_GEMINI_API_KEY to run the Analyzer.',
       );
       return;
     }
@@ -348,14 +367,21 @@ export function ChartVisionPage() {
       </div>
 
       {!geminiReady && (
-        <ConfigNotice
+        <GeminiKeySetupNotice
           title={isAr ? 'مفتاح Gemini AI غير متوفر' : 'Gemini API Key Missing'}
           message={
             isAr
-              ? 'لتشغيل المحلل مباشرة من المتصفح، يرجى التأكد من ضبط مفتاح Gemini في متغيرات البيئة.'
-              : 'To run the browser Analyzer, please configure one of these environment variables.'
+              ? 'لتشغيل المحلل مباشرة من المتصفح، أضف VITE_GEMINI_API_KEY في متغيرات البيئة أو الصق مفتاحك هنا للحفظ والتفعيل الفوري.'
+              : 'To run the browser Analyzer, set VITE_GEMINI_API_KEY in environment variables or paste your key here to save and activate immediately.'
           }
-          missingVars={['VITE_GEMINI_API_KEY', 'GEMINI_API_KEY']}
+          onActivated={() => {
+            setGeminiReady(true);
+            setError(null);
+            setDetectWarning(null);
+            if (imageBase64) {
+              void runAutoDetection(imageBase64, mimeType);
+            }
+          }}
         />
       )}
 
