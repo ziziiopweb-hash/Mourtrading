@@ -136,14 +136,18 @@ export function ChartVisionPage() {
       applyDetectedMetadata(detected);
     } catch (err) {
       if (seq !== detectSeqRef.current) return;
-      const msg = err instanceof Error ? err.message : '';
-      if (msg !== 'GEMINI_API_KEY_MISSING') {
-        setDetectWarning(
-          isAr
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : JSON.stringify(err);
+      setDetectWarning(
+        msg ||
+          (isAr
             ? 'تعذر فحص الصورة تلقائياً؛ يمكنك اختيار الزوج أو الإطار يدوياً.'
-            : 'Could not auto-detect chart metadata; please pick pair/timeframe manually.',
-        );
-      }
+            : 'Could not auto-detect chart metadata; please pick pair/timeframe manually.'),
+      );
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -258,14 +262,13 @@ export function ChartVisionPage() {
         // ignore storage limit
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Analysis failed';
-      setError(
-        msg === 'GEMINI_API_KEY_MISSING'
-          ? isAr
-            ? 'خدمة التحليل غير متاحة حالياً.'
-            : 'Analysis service is currently unavailable.'
-          : msg,
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : JSON.stringify(err);
+      setError(msg || 'Analysis failed');
     } finally {
       setLoading(false);
     }

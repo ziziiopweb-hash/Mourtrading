@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import {
   fetchDirectBinanceKlines,
   fetchDirectBinanceOrderBook,
@@ -25,7 +25,7 @@ export interface BrowserAiQuota {
   unlimited: boolean;
 }
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = 'gemini-2.5-flash';
 const FREE_DAILY_AI_LIMIT = 3;
 const VALID_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 
@@ -119,7 +119,9 @@ export function getBrowserGeminiApiKey(): string {
 function getClient(): GoogleGenAI {
   const apiKey = getBrowserGeminiApiKey();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY_MISSING');
+    throw new Error(
+      'المتغير VITE_GEMINI_API_KEY غير مقروء في البناء الحالي (تأكد من إضافته في Vercel وعمل Redeploy)',
+    );
   }
   return new GoogleGenAI({ apiKey });
 }
@@ -288,7 +290,6 @@ ${langPrompt}`,
       },
     ],
     config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -427,7 +428,6 @@ STRICT REALISM & ANTI-HALLUCINATION RULES:
       { text: promptText },
     ],
     config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -636,7 +636,6 @@ Rules:
     model: GEMINI_MODEL,
     contents: [{ text: promptText }],
     config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,

@@ -375,106 +375,76 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
             <span className="text-xs font-bold text-[#F8FAFC]">
               {isAr ? 'الدعم والمقاومة والعائد للمخاطرة' : 'Support, Resistance & R:R'}
             </span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D4AF37]/15 text-[#E5C158] text-[10px] font-bold">
-              <Crown className="w-3 h-3" />
-              PRO
-            </span>
           </div>
 
-          {isPro ? (
-            <>
-              <div>
-                <h4 className="text-xs font-semibold text-[#10B981] mb-2">
-                  {isAr ? 'مستويات الدعم الرئيسية' : 'Key Support Levels'}
-                </h4>
-                <div className="space-y-1.5 font-mono-num text-sm">
-                  {report.supportLevels.length > 0 ? (
-                    report.supportLevels.map((lvl, idx) => {
-                      const dist =
-                        report.verifiedPrice > 0
-                          ? ((lvl - report.verifiedPrice) / report.verifiedPrice) * 100
-                          : null;
-                      return (
-                        <div key={idx} className="flex justify-between items-center py-1 border-b border-white/6">
-                          <span className="text-slate-400">S{idx + 1}</span>
-                          <div className="flex items-center gap-2">
-                            {dist !== null && (
-                              <span className="text-[11px] text-slate-500">
-                                ({dist.toFixed(1)}%)
-                              </span>
-                            )}
-                            <span className="text-[#10B981] font-medium">${formatPrice(lvl)}</span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="text-xs text-slate-500">—</div>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-semibold text-[#EF4444] mb-2">
-                  {isAr ? 'مستويات المقاومة الرئيسية' : 'Key Resistance Levels'}
-                </h4>
-                <div className="space-y-1.5 font-mono-num text-sm">
-                  {report.resistanceLevels.length > 0 ? (
-                    report.resistanceLevels.map((lvl, idx) => {
-                      const dist =
-                        report.verifiedPrice > 0
-                          ? ((lvl - report.verifiedPrice) / report.verifiedPrice) * 100
-                          : null;
-                      return (
-                        <div key={idx} className="flex justify-between items-center py-1 border-b border-white/6">
-                          <span className="text-slate-400">R{idx + 1}</span>
-                          <div className="flex items-center gap-2">
-                            {dist !== null && (
-                              <span className="text-[11px] text-slate-500">
-                                (+{dist.toFixed(1)}%)
-                              </span>
-                            )}
-                            <span className="text-[#EF4444] font-medium">${formatPrice(lvl)}</span>
-                          </div>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="text-xs text-slate-500">—</div>
-                  )}
-                </div>
-              </div>
-
-              {report.riskRewardRatio !== null && (
-                <div className="p-3 rounded-xl bg-[#070A0F] border border-[#D4AF37]/25 flex items-center justify-between text-xs font-mono-num">
-                  <span className="text-slate-300">
-                    {isAr ? 'نسبة المخاطرة إلى العائد' : 'Risk : Reward Ratio'}
-                  </span>
-                  <span className="font-bold text-[#E5C158]">1 : {report.riskRewardRatio}</span>
-                </div>
+          <div>
+            <h4 className="text-xs font-semibold text-[#10B981] mb-2">
+              {isAr ? 'مستويات الدعم الرئيسية' : 'Key Support Levels'}
+            </h4>
+            <div className="space-y-1.5 font-mono-num text-sm">
+              {report.supportLevels.length > 0 ? (
+                report.supportLevels.map((lvl, idx) => {
+                  const dist =
+                    report.verifiedPrice > 0
+                      ? ((lvl - report.verifiedPrice) / report.verifiedPrice) * 100
+                      : null;
+                  return (
+                    <div key={idx} className="flex justify-between items-center py-1 border-b border-white/6">
+                      <span className="text-slate-400">S{idx + 1}</span>
+                      <div className="flex items-center gap-2">
+                        {dist !== null && (
+                          <span className="text-[11px] text-slate-500">
+                            ({dist.toFixed(1)}%)
+                          </span>
+                        )}
+                        <span className="text-[#10B981] font-medium">${formatPrice(lvl)}</span>
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="text-xs text-slate-500">—</div>
               )}
-            </>
-          ) : (
-            <div className="py-6 px-4 rounded-xl bg-[#070A0F] border border-[#D4AF37]/30 text-center space-y-3">
-              <Lock className="w-7 h-7 text-[#E5C158] mx-auto" />
-              <div className="text-xs font-bold text-[#F8FAFC]">
-                {isAr
-                  ? 'تفاصيل Pro: مناطق الدعم والمقاومة ونسبة المخاطرة إلى العائد'
-                  : 'Pro Details: Support/Resistance Zones & Risk/Reward'}
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                {isAr
-                  ? 'قم بالترقية إلى خطة Pro للحصول على تحليلات ذكاء اصطناعي غير محدودة وعرض مستويات الدعم والمقاومة ونسبة العائد للمخاطرة.'
-                  : 'Upgrade to Pro for unlimited AI analyses plus full Support/Resistance levels and Risk/Reward ratios.'}
-              </p>
-              <button
-                type="button"
-                onClick={() => navigate('/pricing')}
-                className="w-full py-2.5 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <Crown className="w-3.5 h-3.5" />
-                <span>{isAr ? 'الترقية إلى Pro' : 'Upgrade to Pro'}</span>
-              </button>
+            </div>
+          </div>
+
+          <div>
+            <h4 className="text-xs font-semibold text-[#EF4444] mb-2">
+              {isAr ? 'مستويات المقاومة الرئيسية' : 'Key Resistance Levels'}
+            </h4>
+            <div className="space-y-1.5 font-mono-num text-sm">
+              {report.resistanceLevels.length > 0 ? (
+                report.resistanceLevels.map((lvl, idx) => {
+                  const dist =
+                    report.verifiedPrice > 0
+                      ? ((lvl - report.verifiedPrice) / report.verifiedPrice) * 100
+                      : null;
+                  return (
+                    <div key={idx} className="flex justify-between items-center py-1 border-b border-white/6">
+                      <span className="text-slate-400">R{idx + 1}</span>
+                      <div className="flex items-center gap-2">
+                        {dist !== null && (
+                          <span className="text-[11px] text-slate-500">
+                            (+{dist.toFixed(1)}%)
+                          </span>
+                        )}
+                        <span className="text-[#EF4444] font-medium">${formatPrice(lvl)}</span>
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="text-xs text-slate-500">—</div>
+              )}
+            </div>
+          </div>
+
+          {report.riskRewardRatio !== null && (
+            <div className="p-3 rounded-xl bg-[#070A0F] border border-[#D4AF37]/25 flex items-center justify-between text-xs font-mono-num">
+              <span className="text-slate-300">
+                {isAr ? 'نسبة المخاطرة إلى العائد' : 'Risk : Reward Ratio'}
+              </span>
+              <span className="font-bold text-[#E5C158]">1 : {report.riskRewardRatio}</span>
             </div>
           )}
         </div>

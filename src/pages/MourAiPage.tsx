@@ -87,14 +87,13 @@ export function MourAiPage() {
         return next;
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Analysis failed';
-      setError(
-        msg === 'GEMINI_API_KEY_MISSING'
-          ? isAr
-            ? 'خدمة التحليل غير متاحة حالياً.'
-            : 'Analysis service is currently unavailable.'
-          : msg,
-      );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : JSON.stringify(err);
+      setError(msg || 'Analysis failed');
     } finally {
       setLoading(false);
     }
