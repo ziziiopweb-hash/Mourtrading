@@ -149,6 +149,9 @@ export interface AiAnalysisReport {
   limitationsAndUncertainty: string;
   verifiedMarketFacts: string[];
   aiInterpretations: string[];
+  tradingStyle?: 'SPOT_SWING' | 'SPOT_SCALP' | 'SPOT_GENERAL';
+  marketStructure?: string;
+  invalidationConditions?: string[];
   needsUserConfirmation?: boolean;
   recognizedChartInfo?: ChartRecognizedInfo;
   createdAt: string;
@@ -198,6 +201,7 @@ export interface TradingSignal {
   tp1: number;
   tp2: number;
   tp3: number;
+  tpAllocations?: [number, number, number];
   stopLoss: number;
   riskRewardRatio: number;
   explanation: string;

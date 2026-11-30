@@ -43,7 +43,7 @@ export function SignalsAdminManager({
   onSignalCreated,
   onAutoScanCompleted,
 }: SignalsAdminManagerProps) {
-  const { language, tickers, tickerMap, user } = useApp();
+  const { language, route, tickers, tickerMap, user } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const isAr = language === 'ar';
 
@@ -52,10 +52,15 @@ export function SignalsAdminManager({
   );
   const [activeTab, setActiveTab] = useState<'MANUAL' | 'AUTO'>('MANUAL');
 
-  // Manual trade form state
-  const [symbol, setSymbol] = useState('BTCUSDT');
+  const prepareParam = useMemo(() => {
+    const raw = new URLSearchParams(route.split('?')[1] || '').get('prepare') || '';
+    return raw.trim().toUpperCase();
+  }, [route]);
+
+  // Manual trade form state (Spot-only)
+  const [symbol, setSymbol] = useState(prepareParam || 'BTCUSDT');
   const [tradeType, setTradeType] = useState<SignalTradeType>('SPOT_BUY');
-  const [direction, setDirection] = useState<SignalDirection>('LONG');
+  const direction: SignalDirection = 'LONG';
   const [accessTier, setAccessTier] = useState<SignalAccessTier>('FREE');
   const [timeframe, setTimeframe] = useState<Timeframe>('4h');
   const [entryLow, setEntryLow] = useState('');
@@ -64,6 +69,9 @@ export function SignalsAdminManager({
   const [tp1, setTp1] = useState('');
   const [tp2, setTp2] = useState('');
   const [tp3, setTp3] = useState('');
+  const [alloc1, setAlloc1] = useState('30');
+  const [alloc2, setAlloc2] = useState('40');
+  const [alloc3, setAlloc3] = useState('30');
   const [explanation, setExplanation] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -91,6 +99,22 @@ export function SignalsAdminManager({
       .catch(() => {});
   }, [hasAdminMetadata]);
 
+  useEffect(() => {
+    if (!prepareParam) return;
+    setActiveTab('MANUAL');
+    const sym = normalizeSymbolInput(prepareParam);
+    setSymbol(sym);
+    const live = tickerMap.get(sym)?.lastPrice;
+    if (live && live > 0 && !entryLow) {
+      setEntryLow(String(roundSignalPrice(live * 0.996)));
+      setEntryHigh(String(roundSignalPrice(live * 1.002)));
+      setStopLoss(String(roundSignalPrice(live * 0.972)));
+      setTp1(String(roundSignalPrice(live * 1.028)));
+      setTp2(String(roundSignalPrice(live * 1.056)));
+      setTp3(String(roundSignalPrice(live * 1.09)));
+    }
+  }, [prepareParam, tickerMap]);
+
   const normalizedSym = normalizeSymbolInput(symbol);
   const liveTicker = tickerMap.get(normalizedSym);
   const currentMarketPrice = liveTicker?.lastPrice ?? null;
@@ -104,14 +128,14 @@ export function SignalsAdminManager({
       return null;
     }
     const mid = (low + high) / 2;
-    const risk = direction === 'SHORT' ? sl - mid : mid - sl;
-    const reward1 = direction === 'SHORT' ? mid - t1 : t1 - mid;
+    const risk = mid - sl;
+    const reward1 = t1 - mid;
     if (risk <= 0 || reward1 <= 0) return null;
     const rr1 = Number((reward1 / risk).toFixed(2));
     const slPct = Number(((risk / mid) * 100).toFixed(2));
     const tp1Pct = Number(((reward1 / mid) * 100).toFixed(2));
     return { rr1, slPct, tp1Pct };
-  }, [entryLow, entryHigh, stopLoss, tp1, direction]);
+  }, [entryLow, entryHigh, stopLoss, tp1]);
 
   if (!hasAdminMetadata) {
     return null;
@@ -123,33 +147,18 @@ export function SignalsAdminManager({
       return;
     }
     setFormError(null);
-    if (direction === 'SHORT') {
-      const eLow = roundSignalPrice(currentMarketPrice * 0.998);
-      const eHigh = roundSignalPrice(currentMarketPrice * 1.002);
-      const sl = roundSignalPrice(currentMarketPrice * 1.028);
-      const p1 = roundSignalPrice(currentMarketPrice * 0.972);
-      const p2 = roundSignalPrice(currentMarketPrice * 0.945);
-      const p3 = roundSignalPrice(currentMarketPrice * 0.915);
-      setEntryLow(String(eLow));
-      setEntryHigh(String(eHigh));
-      setStopLoss(String(sl));
-      setTp1(String(p1));
-      setTp2(String(p2));
-      setTp3(String(p3));
-    } else {
-      const eLow = roundSignalPrice(currentMarketPrice * 0.996);
-      const eHigh = roundSignalPrice(currentMarketPrice * 1.002);
-      const sl = roundSignalPrice(currentMarketPrice * 0.972);
-      const p1 = roundSignalPrice(currentMarketPrice * 1.028);
-      const p2 = roundSignalPrice(currentMarketPrice * 1.056);
-      const p3 = roundSignalPrice(currentMarketPrice * 1.09);
-      setEntryLow(String(eLow));
-      setEntryHigh(String(eHigh));
-      setStopLoss(String(sl));
-      setTp1(String(p1));
-      setTp2(String(p2));
-      setTp3(String(p3));
-    }
+    const eLow = roundSignalPrice(currentMarketPrice * 0.996);
+    const eHigh = roundSignalPrice(currentMarketPrice * 1.002);
+    const sl = roundSignalPrice(currentMarketPrice * 0.972);
+    const p1 = roundSignalPrice(currentMarketPrice * 1.028);
+    const p2 = roundSignalPrice(currentMarketPrice * 1.056);
+    const p3 = roundSignalPrice(currentMarketPrice * 1.09);
+    setEntryLow(String(eLow));
+    setEntryHigh(String(eHigh));
+    setStopLoss(String(sl));
+    setTp1(String(p1));
+    setTp2(String(p2));
+    setTp3(String(p3));
   };
 
   const handlePublishManual = async (e: React.FormEvent) => {
@@ -171,6 +180,11 @@ export function SignalsAdminManager({
           tp1: Number(tp1),
           tp2: tp2 ? Number(tp2) : undefined,
           tp3: tp3 ? Number(tp3) : undefined,
+          tpAllocations: [
+            Number(alloc1) || 30,
+            Number(alloc2) || 40,
+            Number(alloc3) || 30,
+          ],
           explanation,
           source: 'ADMIN',
         },
@@ -184,6 +198,9 @@ export function SignalsAdminManager({
       setTp1('');
       setTp2('');
       setTp3('');
+      setAlloc1('30');
+      setAlloc2('40');
+      setAlloc3('30');
       setExplanation('');
       setFormSuccess(
         isAr
@@ -368,27 +385,17 @@ export function SignalsAdminManager({
 
             <div>
               <label className="block text-[11px] text-slate-400 mb-1">
-                {isAr ? 'اتجاه ونوع الصفقة' : 'Direction & Trade Type'}
+                {isAr ? 'نوع صفقة Spot' : 'Spot Trade Style'}
               </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <select
-                  value={direction}
-                  onChange={(e) => setDirection(e.target.value as SignalDirection)}
-                  className="min-h-[40px] px-2 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
-                >
-                  <option value="LONG">{isAr ? 'شراء (Spot/Long)' : 'Buy / Long'}</option>
-                  <option value="SHORT">{isAr ? 'بيع (Short)' : 'Sell / Short'}</option>
-                </select>
-                <select
-                  value={tradeType}
-                  onChange={(e) => setTradeType(e.target.value as SignalTradeType)}
-                  className="min-h-[40px] px-2 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
-                >
-                  <option value="SPOT_BUY">{isAr ? 'فورية (Spot)' : 'Spot Buy'}</option>
-                  <option value="SPOT_SCALP">{isAr ? 'مضاربة سريعة' : 'Scalp'}</option>
-                  <option value="SPOT_SWING">{isAr ? 'سوينج' : 'Swing'}</option>
-                </select>
-              </div>
+              <select
+                value={tradeType}
+                onChange={(e) => setTradeType(e.target.value as SignalTradeType)}
+                className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#070A0F] border border-white/12 text-xs text-[#F8FAFC]"
+              >
+                <option value="SPOT_BUY">{isAr ? 'شراء · سبوت' : 'Spot Buy'}</option>
+                <option value="SPOT_SWING">{isAr ? 'شراء · سبوت سوينج' : 'Spot Swing'}</option>
+                <option value="SPOT_SCALP">{isAr ? 'شراء · سبوت لحظي' : 'Spot Scalp'}</option>
+              </select>
             </div>
 
             <div>
@@ -497,6 +504,52 @@ export function SignalsAdminManager({
                   className="w-full min-h-[40px] px-2.5 rounded-lg bg-[#070A0F] border border-white/12 text-xs font-mono-num text-[#F8FAFC]"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* TP Allocation Percentages */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'نسبة بيع TP1 (%)' : 'TP1 Allocation (%)'}
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={100}
+                dir="ltr"
+                value={alloc1}
+                onChange={(e) => setAlloc1(e.target.value)}
+                className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#070A0F] border border-white/10 text-xs font-mono-num text-[#10B981]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'نسبة بيع TP2 (%)' : 'TP2 Allocation (%)'}
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={100}
+                dir="ltr"
+                value={alloc2}
+                onChange={(e) => setAlloc2(e.target.value)}
+                className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#070A0F] border border-white/10 text-xs font-mono-num text-[#10B981]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">
+                {isAr ? 'نسبة بيع TP3 (%)' : 'TP3 Allocation (%)'}
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={100}
+                dir="ltr"
+                value={alloc3}
+                onChange={(e) => setAlloc3(e.target.value)}
+                className="w-full min-h-[36px] px-2.5 rounded-lg bg-[#070A0F] border border-white/10 text-xs font-mono-num text-[#10B981]"
+              />
             </div>
           </div>
 

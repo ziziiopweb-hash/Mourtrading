@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   CheckCircle2,
   Crown,
   Loader2,
@@ -8,9 +9,20 @@ import {
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { useApp } from '../contexts/AppContext.tsx';
-import { ApiError, apiFetch, isEndpointUnavailableError } from '../lib/api.ts';
 import { AiReportView } from '../components/AiReportView.tsx';
+import { ConfigNotice } from '../components/ConfigNotice.tsx';
+import { useApp } from '../contexts/AppContext.tsx';
+import {
+  detectChartMetadataBrowser,
+  getBrowserAiQuota,
+  hasBrowserGeminiKey,
+  normalizeUsdtPair,
+  recordBrowserAiUsage,
+  runChartVisionAnalysisBrowser,
+  runMarketAnalysisBrowser,
+  type BrowserAiQuota,
+  type SpotTradingStyle,
+} from '../lib/geminiBrowser.ts';
 import type {
   AiAnalysisReport,
   ChartDetectionStatus,
@@ -19,6 +31,7 @@ import type {
 } from '../types/trading.ts';
 
 const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
+const QUICK_PAIRS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'] as const;
 
 function formatTfOptionLabel(tf: Timeframe): string {
   if (tf === '1d') return '1D';
@@ -27,16 +40,26 @@ function formatTfOptionLabel(tf: Timeframe): string {
 }
 
 export function ChartVisionPage() {
-  const { language, t, navigate, user, isPro } = useApp();
+  const { language, t, navigate, route, user, isPro, isAdmin } = useApp();
   const isAr = language === 'ar';
+  const hasProAccess = Boolean(isPro || isAdmin);
+  const geminiReady = hasBrowserGeminiKey();
+
+  const initialSymbolParam = useMemo(() => {
+    const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
+    return normalizeUsdtPair(raw);
+  }, [route]);
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string>('');
   const [mimeType, setMimeType] = useState<'image/png' | 'image/jpeg' | 'image/webp'>('image/png');
 
-  const [confirmedSymbol, setConfirmedSymbol] = useState('');
-  const [confirmedTimeframe, setConfirmedTimeframe] = useState<Timeframe | ''>('');
-  const [pairManuallyEdited, setPairManuallyEdited] = useState(false);
+  const [confirmedSymbol, setConfirmedSymbol] = useState(initialSymbolParam);
+  const [confirmedTimeframe, setConfirmedTimeframe] = useState<Timeframe | ''>(
+    initialSymbolParam ? '4h' : '',
+  );
+  const [tradingStyle, setTradingStyle] = useState<SpotTradingStyle>('SPOT_SWING');
+  const [pairManuallyEdited, setPairManuallyEdited] = useState(Boolean(initialSymbolParam));
   const [tfManuallyEdited, setTfManuallyEdited] = useState(false);
 
   const [autoPairStatus, setAutoPairStatus] = useState<ChartDetectionStatus | null>(null);
@@ -47,10 +70,24 @@ export function ChartVisionPage() {
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [upgradeRequired, setUpgradeRequired] = useState(false);
+  const [quota, setQuota] = useState<BrowserAiQuota>(() =>
+    getBrowserAiQuota(user?.uid, hasProAccess),
+  );
   const [report, setReport] = useState<AiAnalysisReport | null>(null);
 
   const detectSeqRef = useRef(0);
+
+  useEffect(() => {
+    setQuota(getBrowserAiQuota(user?.uid, hasProAccess));
+  }, [user?.uid, hasProAccess]);
+
+  useEffect(() => {
+    if (initialSymbolParam) {
+      setConfirmedSymbol(initialSymbolParam);
+      setPairManuallyEdited(true);
+      if (!confirmedTimeframe) setConfirmedTimeframe('4h');
+    }
+  }, [initialSymbolParam]);
 
   const applyDetectedMetadata = (
     info: ChartRecognizedInfo,
@@ -93,11 +130,11 @@ export function ChartVisionPage() {
     base64: string,
     imgMime: 'image/png' | 'image/jpeg' | 'image/webp',
   ) => {
-    if (!user) {
+    if (!geminiReady) {
       setDetectWarning(
         isAr
-          ? 'سجّل الدخول لتفعيل التعرّف التلقائي بالذكاء الاصطناعي فور رفع الصورة.'
-          : 'Sign in to enable automatic AI pair & timeframe detection on upload.',
+          ? 'مفتاح Gemini AI غير مضبوط في متغيرات البيئة — يمكنك كتابة الزوج والإطار يدوياً.'
+          : 'Gemini API key is not configured — enter pair and timeframe manually.',
       );
       return;
     }
@@ -106,33 +143,18 @@ export function ChartVisionPage() {
     setDetecting(true);
     setDetectWarning(null);
     try {
-      const res = await apiFetch<{ detected: ChartRecognizedInfo }>('/api/ai/detect-chart', {
-        method: 'POST',
-        body: JSON.stringify({
-          imageBase64: base64,
-          mimeType: imgMime,
-          language,
-        }),
-      });
+      const detected = await detectChartMetadataBrowser(base64, imgMime, language);
       if (seq !== detectSeqRef.current) return;
-      applyDetectedMetadata(res.detected);
+      applyDetectedMetadata(detected);
     } catch (err) {
       if (seq !== detectSeqRef.current) return;
-      if (isEndpointUnavailableError(err)) {
-        setDetectWarning(
-          isAr
-            ? 'خدمة الفحص التلقائي غير متصلة حالياً — يمكنك كتابة الزوج أو الإطار يدوياً.'
-            : 'Auto-detection service is unavailable right now — you can enter pair/timeframe manually.',
-        );
-      } else {
-        setDetectWarning(
-          err instanceof Error
-            ? err.message
-            : isAr
-              ? 'تعذر فحص الصورة تلقائياً؛ يمكنك التحليل مباشرة أو الإدخال يدوياً.'
-              : 'Could not auto-detect chart metadata; you can still enter manually or run analysis.',
-        );
-      }
+      setDetectWarning(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? 'تعذر فحص الصورة تلقائياً؛ يمكنك اختيار الزوج أو الإطار يدوياً.'
+            : 'Could not auto-detect chart metadata; please pick pair/timeframe manually.',
+      );
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -181,59 +203,96 @@ export function ChartVisionPage() {
     reader.readAsDataURL(file);
   };
 
-  const handleAnalyzeImage = async (e: React.FormEvent) => {
+  const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
       navigate('/login');
       return;
     }
-    if (!imageBase64) {
+    if (!geminiReady) {
       setError(
-        isAr ? 'يرجى اختيار صورة الشارت أولاً' : 'Please upload a chart image first',
+        isAr
+          ? 'يرجى ضبط مفتاح VITE_GEMINI_API_KEY أو GEMINI_API_KEY لتشغيل المحلل.'
+          : 'Please configure VITE_GEMINI_API_KEY or GEMINI_API_KEY to run the Analyzer.',
       );
       return;
     }
+
+    const currentQuota = getBrowserAiQuota(user.uid, hasProAccess);
+    setQuota(currentQuota);
+    if (!currentQuota.unlimited && (currentQuota.remaining24h ?? 0) <= 0) {
+      setError(
+        isAr
+          ? 'لقد استنفدت الحد اليومي المجاني (3 تحليلات / 24 ساعة). قم بالترقية إلى Pro للحصول على تحليلات غير محدودة.'
+          : 'Daily free AI limit reached (3 analyses / 24h). Upgrade to Pro for unlimited analyses.',
+      );
+      return;
+    }
+
+    if (!imageBase64 && !confirmedSymbol.trim()) {
+      setError(
+        isAr
+          ? 'يرجى رفع صورة الشارت أو اختيار زوج تداول (مثل BTCUSDT) للتحليل الفوري.'
+          : 'Please upload a chart image or select a trading pair (e.g. BTCUSDT) to analyze.',
+      );
+      return;
+    }
+
     setLoading(true);
     setError(null);
-    setUpgradeRequired(false);
     try {
-      const res = await apiFetch<{ report: AiAnalysisReport }>('/api/ai/analyze-image', {
-        method: 'POST',
-        body: JSON.stringify({
+      let generated: AiAnalysisReport;
+      if (imageBase64) {
+        generated = await runChartVisionAnalysisBrowser({
           imageBase64,
           mimeType,
-          confirmedSymbol: confirmedSymbol.trim()
-            ? confirmedSymbol.trim().toUpperCase()
-            : undefined,
+          confirmedSymbol: confirmedSymbol.trim() || undefined,
           confirmedTimeframe: confirmedTimeframe || undefined,
+          tradingStyle,
           language,
-        }),
-      });
-      setReport(res.report);
-      if (res.report.recognizedChartInfo) {
-        applyDetectedMetadata(res.report.recognizedChartInfo);
+        });
+        if (generated.recognizedChartInfo) {
+          applyDetectedMetadata(generated.recognizedChartInfo);
+        }
+      } else {
+        generated = await runMarketAnalysisBrowser({
+          symbol: confirmedSymbol.trim(),
+          timeframe: (confirmedTimeframe || '4h') as Timeframe,
+          tradingStyle,
+          language,
+        });
+      }
+
+      setReport(generated);
+      const updatedQuota = recordBrowserAiUsage(user.uid, hasProAccess);
+      setQuota(updatedQuota);
+
+      try {
+        const histKey = `mourtrading_ai_history_v1:${user.uid}`;
+        const rawHist = localStorage.getItem(histKey);
+        const prev = rawHist ? (JSON.parse(rawHist) as AiAnalysisReport[]) : [];
+        const nextHist = [generated, ...(Array.isArray(prev) ? prev : []).filter((h) => h.id !== generated.id)].slice(0, 12);
+        localStorage.setItem(histKey, JSON.stringify(nextHist));
+      } catch {
+        // ignore storage limit
       }
     } catch (err) {
-      if (isEndpointUnavailableError(err)) {
-        setError(
-          isAr
-            ? 'خدمة تحليل الشارت بالرؤية الذكية تتطلب تشغيل الخادم الخلفي.'
-            : 'Chart Vision AI analysis requires the backend API server.',
-        );
-      } else {
-        if (err instanceof ApiError && err.status === 429) {
-          setUpgradeRequired(true);
-        }
-        setError(
-          err instanceof ApiError || err instanceof Error
-            ? err.message
-            : 'Vision analysis failed',
-        );
-      }
+      const msg = err instanceof Error ? err.message : 'Analysis failed';
+      setError(
+        msg === 'GEMINI_API_KEY_MISSING'
+          ? isAr
+            ? 'مفتاح Gemini API غير متوفر في المتصفح.'
+            : 'Gemini API key is missing.'
+          : msg,
+      );
     } finally {
       setLoading(false);
     }
   };
+
+  const freeLimitExhausted = Boolean(
+    user && !hasProAccess && !quota.unlimited && (quota.remaining24h ?? 3) <= 0,
+  );
 
   const showPairSuggestionChip =
     Boolean(detectedInfo?.pair && detectedInfo.pairStatus !== 'NOT_VISIBLE') &&
@@ -247,28 +306,74 @@ export function ChartVisionPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-[#F8FAFC] flex items-center gap-2.5">
-          <ScanLine className="w-6 h-6 text-[#D4AF37]" />
-          <span>{t.ai.visionTitle}</span>
-          {isPro && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E5C158] text-[#070A0F] text-xs font-extrabold">
-              <Crown className="w-3.5 h-3.5" />
-              <span>PRO</span>
-            </span>
-          )}
-        </h1>
-        <p className="text-xs text-slate-400 mt-1">{t.ai.uploadPrompt}</p>
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-[#F8FAFC] flex items-center gap-2.5">
+            <ScanLine className="w-6 h-6 text-[#D4AF37]" />
+            <span>{isAr ? 'المحلل · قراءة الشارت والتداول الفوري (Spot)' : 'Analyzer · Chart & Spot Structure'}</span>
+            {hasProAccess && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-gradient-to-r from-[#D4AF37] to-[#E5C158] text-[#070A0F] text-xs font-extrabold">
+                <Crown className="w-3.5 h-3.5" />
+                <span>PRO</span>
+              </span>
+            )}
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            {isAr
+              ? 'ارفع صورة الشارت أو اختر الزوج مباشرة للتحليل عبر Gemini وبيانات Binance الحية — بدون أرقام مختلقة.'
+              : 'Upload a chart screenshot or select a Spot pair for direct Gemini + live Binance analysis — zero fabricated levels.'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs font-mono-num">
+          <div className="px-3 py-1.5 rounded-xl bg-[#0D131F] border border-white/10 text-slate-300">
+            {hasProAccess || quota.unlimited
+              ? isAr
+                ? 'الحصة: غير محدود (PRO)'
+                : 'Quota: Unlimited (PRO)'
+              : isAr
+                ? `المتبقي اليوم: ${quota.remaining24h ?? 3} / 3`
+                : `Remaining 24h: ${quota.remaining24h ?? 3} / 3`}
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/ai')}
+            className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#0D131F] hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#E5C158] flex items-center gap-1.5 cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>{t.nav.ai}</span>
+          </button>
+        </div>
       </div>
 
+      {!geminiReady && (
+        <ConfigNotice
+          title={isAr ? 'مفتاح Gemini AI غير متوفر' : 'Gemini API Key Missing'}
+          message={
+            isAr
+              ? 'لتشغيل المحلل مباشرة من المتصفح، يرجى التأكد من ضبط مفتاح Gemini في متغيرات البيئة.'
+              : 'To run the browser Analyzer, please configure one of these environment variables.'
+          }
+          missingVars={['VITE_GEMINI_API_KEY', 'GEMINI_API_KEY']}
+        />
+      )}
+
       <form
-        onSubmit={handleAnalyzeImage}
-        className="bg-[#0D131F] border border-white/10 rounded-xl p-6 space-y-5"
+        onSubmit={handleAnalyze}
+        className="bg-[#0D131F] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-5"
       >
-        <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#D4AF37]/60 rounded-xl p-6 cursor-pointer bg-[#070A0F]/60 transition-colors">
-          <Upload className="w-7 h-7 text-[#D4AF37] mb-2" />
+        {/* Chart Upload Box */}
+        <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#D4AF37]/60 rounded-xl p-5 cursor-pointer bg-[#070A0F]/60 transition-colors">
+          <Upload className="w-6 h-6 text-[#D4AF37] mb-2" />
           <span className="text-sm font-medium text-slate-200">
-            {isAr ? 'اضغط لاختيار لقطة شاشة للشارت' : 'Click to select chart screenshot'}
+            {previewUrl
+              ? isAr
+                ? 'تغيير صورة الشارت المرفوعة'
+                : 'Replace uploaded chart image'
+              : isAr
+                ? 'ارفع صورة الشارت (PNG, JPEG, WebP) أو اختر زوجاً أدناه للتحليل الحي'
+                : 'Upload chart screenshot (PNG, JPEG, WebP) or pick a pair below'}
           </span>
           <span className="text-xs text-slate-500 mt-1">PNG / JPEG / WebP (max 4.5MB)</span>
           <input
@@ -280,8 +385,25 @@ export function ChartVisionPage() {
         </label>
 
         {previewUrl && (
-          <div className="rounded-xl overflow-hidden border border-white/10 bg-[#070A0F] max-h-80 flex items-center justify-center">
-            <img src={previewUrl} alt="Uploaded chart preview" className="max-h-80 object-contain" />
+          <div className="space-y-2">
+            <div className="rounded-xl overflow-hidden border border-white/10 bg-[#070A0F] max-h-80 flex items-center justify-center">
+              <img src={previewUrl} alt="Uploaded chart preview" className="max-h-80 object-contain" />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewUrl(null);
+                  setImageBase64('');
+                  setDetectedInfo(null);
+                  setAutoPairStatus(null);
+                  setAutoTfStatus(null);
+                }}
+                className="text-xs text-slate-400 hover:text-[#FCA5A5] cursor-pointer"
+              >
+                {isAr ? 'إزالة الصورة والتحليل من السوق الحي فقط' : 'Remove image & analyze live Binance data only'}
+              </button>
+            </div>
           </div>
         )}
 
@@ -291,8 +413,8 @@ export function ChartVisionPage() {
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             <span>
               {isAr
-                ? 'جاري فحص صورة الشارت بالذكاء الاصطناعي للتعرف التلقائي على زوج العملة والإطار الزمني...'
-                : 'Scanning uploaded chart image to auto-detect trading pair & timeframe...'}
+                ? 'جاري فحص صورة الشارت للتعرف التلقائي على زوج العملة والإطار الزمني...'
+                : 'Scanning chart screenshot to auto-detect pair & timeframe...'}
             </span>
           </div>
         )}
@@ -304,7 +426,56 @@ export function ChartVisionPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
+        {/* Quick Pair Chips: Auto Detect, BTC, ETH, SOL, BNB, XRP */}
+        <div className="space-y-2">
+          <div className="text-xs font-semibold text-slate-300">
+            {isAr ? 'اختيار سريع لزوج العملة:' : 'Quick Pair Selection:'}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmedSymbol('');
+                setPairManuallyEdited(false);
+                setAutoPairStatus(detectedInfo?.pairStatus || null);
+                if (detectedInfo?.pair) setConfirmedSymbol(detectedInfo.pair);
+              }}
+              className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+                !pairManuallyEdited
+                  ? 'bg-[#D4AF37] text-[#070A0F] border-[#D4AF37]'
+                  : 'bg-[#070A0F] text-slate-300 border-white/12 hover:border-[#D4AF37]/40'
+              }`}
+            >
+              {isAr ? 'اكتشاف تلقائي' : 'Auto-detect'}
+            </button>
+
+            {QUICK_PAIRS.map((pair) => {
+              const base = pair.replace('USDT', '');
+              const selected = confirmedSymbol.trim().toUpperCase() === pair;
+              return (
+                <button
+                  key={pair}
+                  type="button"
+                  onClick={() => {
+                    setConfirmedSymbol(pair);
+                    setPairManuallyEdited(true);
+                    setAutoPairStatus(null);
+                  }}
+                  className={`min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-mono-num font-bold border cursor-pointer transition-colors ${
+                    selected
+                      ? 'bg-[#D4AF37]/20 text-[#E5C158] border-[#D4AF37]'
+                      : 'bg-[#070A0F] text-slate-300 border-white/12 hover:border-white/25'
+                  }`}
+                >
+                  {base}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Pair Input + Timeframe + Trading Style */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
           {/* Pair Confirmation Field */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -318,7 +489,7 @@ export function ChartVisionPage() {
               {autoPairStatus === 'ESTIMATED' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[10px] font-bold text-[#E5C158]">
                   <Sparkles className="w-3 h-3" />
-                  <span>{isAr ? 'تم التعرّف تلقائياً (تقديري)' : 'Auto-detected (est.)'}</span>
+                  <span>{isAr ? 'تقديري' : 'Estimated'}</span>
                 </span>
               )}
             </div>
@@ -332,14 +503,14 @@ export function ChartVisionPage() {
                 setPairManuallyEdited(nextVal.trim().length > 0);
                 setAutoPairStatus(null);
               }}
-              placeholder={isAr ? 'مثال: BTCUSDT (تلقائي أو يدوي)' : 'e.g. BTCUSDT (auto or manual)'}
+              placeholder={isAr ? 'مثال: BTCUSDT (تلقائي أو يدوي)' : 'e.g. BTCUSDT'}
               className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC]"
             />
             {autoPairStatus === 'NOT_VISIBLE' && !confirmedSymbol && (
               <div className="text-[11px] text-amber-300/90">
                 {isAr
-                  ? 'زوج العملة غير ظاهر بوضوح في الصورة — يمكنك كتابته يدوياً أو المتابعة بالتحليل البصري.'
-                  : 'Pair not clearly visible in image — enter manually or run visual-only analysis.'}
+                  ? 'زوج العملة غير ظاهر بوضوح — يمكنك اختياره من الأزرار أعلاه أو كتابته يدوياً.'
+                  : 'Pair not visible — pick a quick coin above or type manually.'}
               </div>
             )}
             {showPairSuggestionChip && detectedInfo?.pair && (
@@ -355,38 +526,23 @@ export function ChartVisionPage() {
                 <CheckCircle2 className="w-3 h-3" />
                 <span>
                   {isAr
-                    ? `تم اكتشاف ${detectedInfo.pair} من الصورة — اضغط لاعتماده`
-                    : `Detected ${detectedInfo.pair} in chart — click to adopt`}
+                    ? `تم اكتشاف ${detectedInfo.pair} — اضغط لاعتماده`
+                    : `Detected ${detectedInfo.pair} — click to adopt`}
                 </span>
               </button>
             )}
           </div>
 
-          {/* Timeframe Confirmation Field */}
+          {/* Timeframe Selector */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <label className="block text-xs text-slate-300">
-                {isAr ? 'تأكيد الإطار الزمني (اختياري)' : 'Confirm Timeframe (optional)'}
+                {isAr ? 'الإطار الزمني' : 'Timeframe'}
               </label>
               {autoTfStatus === 'CONFIRMED' && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#10B981]/15 border border-[#10B981]/35 text-[10px] font-bold text-[#10B981]">
                   <Sparkles className="w-3 h-3" />
-                  <span>
-                    {isAr ? 'تم التعرّف تلقائياً' : 'Auto-detected'}
-                    {detectedInfo?.timeframe &&
-                    detectedInfo.timeframe.toLowerCase() !== confirmedTimeframe
-                      ? ` (${detectedInfo.timeframe})`
-                      : ''}
-                  </span>
-                </span>
-              )}
-              {autoTfStatus === 'ESTIMATED' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#D4AF37]/15 border border-[#D4AF37]/35 text-[10px] font-bold text-[#E5C158]">
-                  <Sparkles className="w-3 h-3" />
-                  <span>
-                    {isAr ? 'تم التعرّف تلقائياً (تقديري)' : 'Auto-detected (est.)'}
-                    {detectedInfo?.timeframe ? ` (${detectedInfo.timeframe})` : ''}
-                  </span>
+                  <span>{isAr ? 'تم التعرّف تلقائياً' : 'Auto-detected'}</span>
                 </span>
               )}
             </div>
@@ -401,7 +557,7 @@ export function ChartVisionPage() {
               dir="ltr"
               className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC]"
             >
-              <option value="">Auto-detect</option>
+              <option value="">{isAr ? 'Auto-detect (اكتشاف تلقائي)' : 'Auto-detect'}</option>
               {TIMEFRAMES.map((tf) => (
                 <option key={tf} value={tf}>
                   {formatTfOptionLabel(tf)}
@@ -429,41 +585,96 @@ export function ChartVisionPage() {
                 <span>
                   {isAr
                     ? `تم اكتشاف الفريم ${detectedInfo.timeframe} — اضغط لاعتماده`
-                    : `Detected timeframe ${detectedInfo.timeframe} — click to adopt`}
+                    : `Detected ${detectedInfo.timeframe} — click to adopt`}
                 </span>
               </button>
             )}
           </div>
 
-          <div className="sm:pt-[22px]">
-            <button
-              type="submit"
-              disabled={loading || detecting}
-              className="w-full min-h-[42px] rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] disabled:opacity-50 text-[#070A0F] font-bold text-sm cursor-pointer"
-            >
-              {loading
-                ? t.common.loading
-                : user
-                  ? isAr
-                    ? 'تحليل الصورة بالذكاء'
-                    : 'Analyze Chart Image'
-                  : t.nav.login}
-            </button>
+          {/* Trading Style Selector */}
+          <div className="space-y-1.5">
+            <label className="block text-xs text-slate-300">
+              {isAr ? 'أسلوب التداول (Spot فقط)' : 'Trading Style (Spot Only)'}
+            </label>
+            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#070A0F] border border-white/12">
+              {(
+                [
+                  { id: 'SPOT_SWING', label: isAr ? 'سبوت سوينغ' : 'Swing' },
+                  { id: 'SPOT_SCALP', label: isAr ? 'سبوت لحظي' : 'Scalp' },
+                  { id: 'SPOT_GENERAL', label: isAr ? 'سبوت عام' : 'General' },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setTradingStyle(st.id)}
+                  className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                    tradingStyle === st.id
+                      ? 'bg-[#D4AF37] text-[#070A0F]'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
-        {error && (
-          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#EF4444] flex flex-wrap items-center justify-between gap-3">
-            <span>{error}</span>
-            {upgradeRequired && !isPro && (
-              <button
-                type="button"
-                onClick={() => navigate('/pricing')}
-                className="px-3.5 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] font-bold cursor-pointer"
-              >
-                {isAr ? 'الترقية إلى خطة Pro' : 'Upgrade to Pro'}
-              </button>
-            )}
+        {/* Submit Button */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="text-[11px] text-slate-400">
+            {imageBase64
+              ? isAr
+                ? 'وضع التحليل: قراءة صورة الشارت + التحقق من السعر الحي عند تأكيد الزوج'
+                : 'Mode: Chart screenshot vision + live Binance cross-check when pair confirmed'
+              : isAr
+                ? 'وضع التحليل: قراءة بيانات Binance Spot والمؤشرات الحية للزوج المختار'
+                : 'Mode: Live Binance Spot market & indicator analysis for selected pair'}
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading || detecting || freeLimitExhausted}
+            className="min-h-[44px] px-7 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] disabled:opacity-50 text-[#070A0F] font-bold text-sm cursor-pointer"
+          >
+            {loading
+              ? isAr
+                ? 'جاري التحليل...'
+                : 'Analyzing...'
+              : user
+                ? imageBase64
+                  ? isAr
+                    ? 'تحليل الشارت الآن'
+                    : 'Analyze Chart'
+                  : isAr
+                    ? 'تحليل الزوج الآن'
+                    : 'Analyze Pair Now'
+                : t.nav.login}
+          </button>
+        </div>
+
+        {freeLimitExhausted && (
+          <div className="p-4 rounded-xl bg-gradient-to-r from-[#D4AF37]/15 via-[#D4AF37]/8 to-[#0D131F] border border-[#D4AF37]/45 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-200">
+              {isAr
+                ? 'استنفدت الحد المجاني اليومي (3 تحليلات / 24 ساعة). اشترك في Pro لتحليلات غير محدودة.'
+                : 'Daily free quota reached (3/24h). Upgrade to Pro for unlimited analyses.'}
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/pricing')}
+              className="px-4 py-2 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>{isAr ? 'الترقية إلى Pro (5 USDT)' : 'Upgrade to Pro (5 USDT)'}</span>
+            </button>
+          </div>
+        )}
+
+        {error && !freeLimitExhausted && (
+          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#FCA5A5]">
+            {error}
           </div>
         )}
       </form>

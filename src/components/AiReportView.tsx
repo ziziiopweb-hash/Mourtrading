@@ -181,7 +181,33 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
               <span>
                 {isAr ? 'قوة الاتجاه:' : 'Strength:'} <strong>{report.trendStrength}</strong>
               </span>
+              {report.tradingStyle && (
+                <>
+                  <span aria-hidden="true" className="text-slate-600">|</span>
+                  <span className="text-[#E5C158] font-semibold">
+                    {report.tradingStyle === 'SPOT_SCALP'
+                      ? isAr
+                        ? 'سبوت لحظي'
+                        : 'Spot Scalp'
+                      : report.tradingStyle === 'SPOT_SWING'
+                        ? isAr
+                          ? 'سبوت سوينغ'
+                          : 'Spot Swing'
+                        : isAr
+                          ? 'سبوت عام'
+                          : 'Spot'}
+                  </span>
+                </>
+              )}
             </div>
+            {report.marketStructure && (
+              <div className="text-xs text-slate-300 pt-1">
+                <span className="text-slate-400">
+                  {isAr ? 'بنية السوق (Structure):' : 'Market Structure:'}
+                </span>{' '}
+                <strong className="text-[#F8FAFC]">{report.marketStructure}</strong>
+              </div>
+            )}
           </div>
 
           <div className={`px-4 py-2.5 rounded-lg border text-sm font-bold whitespace-nowrap ${verdictStyles}`}>
@@ -310,20 +336,36 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
             </div>
           )}
 
-          <div className="pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-            <span>
-              {isAr ? 'مستوى إبطال السيناريو (Invalidation):' : 'Trade Invalidation Level:'}{' '}
-              <strong className="font-mono-num text-[#EF4444]">
-                {report.invalidationLevel ? formatPrice(report.invalidationLevel) : '—'}
-              </strong>
-            </span>
-            {report.symbol !== 'UNKNOWN' && (
-              <button
-                onClick={() => navigate(`/coin/${report.symbol}`)}
-                className="text-[#D4AF37] hover:underline font-medium cursor-pointer"
-              >
-                {isAr ? `عرض شارت ${report.symbol} الحي` : `Open Live ${report.symbol} Chart`}
-              </button>
+          <div className="pt-2 border-t border-white/8 space-y-2 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {isAr ? 'مستوى إبطال السيناريو (Invalidation):' : 'Trade Invalidation Level:'}{' '}
+                <strong className="font-mono-num text-[#EF4444]">
+                  {report.invalidationLevel ? formatPrice(report.invalidationLevel) : '—'}
+                </strong>
+              </span>
+              {report.symbol !== 'UNKNOWN' && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/coin/${report.symbol}`)}
+                  className="text-[#D4AF37] hover:underline font-medium cursor-pointer"
+                >
+                  {isAr ? `عرض شارت ${report.symbol} الحي` : `Open Live ${report.symbol} Chart`}
+                </button>
+              )}
+            </div>
+
+            {report.invalidationConditions && report.invalidationConditions.length > 0 && (
+              <div className="p-2.5 rounded-lg bg-[#EF4444]/8 border border-[#EF4444]/25 space-y-1">
+                <div className="font-semibold text-[#FCA5A5]">
+                  {isAr ? 'شروط إبطال التحليل:' : 'Invalidation Conditions:'}
+                </div>
+                <ul className="list-disc list-inside space-y-0.5 text-slate-300">
+                  {report.invalidationConditions.map((cond, idx) => (
+                    <li key={idx}>{cond}</li>
+                  ))}
+                </ul>
+              </div>
             )}
           </div>
         </div>

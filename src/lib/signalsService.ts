@@ -23,6 +23,7 @@ const LS_SIGNALS_KEY = 'mourtrading_signals_v1';
 const LS_EVENTS_KEY = 'mourtrading_signal_events_v1';
 const LS_AUTO_CFG_KEY = 'mourtrading_auto_signals_cfg_v1';
 const LS_MONITOR_ENABLED_KEY = 'mourtrading_price_monitor_enabled_v1';
+const LS_TP_ALLOC_KEY = 'mourtrading_tp_alloc_v1';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -39,6 +40,7 @@ export interface CreateSignalPayload {
   tp1: number;
   tp2?: number;
   tp3?: number;
+  tpAllocations?: [number, number, number];
   stopLoss: number;
   explanation?: string;
   source?: SignalSource;
@@ -55,6 +57,7 @@ export interface UpdateSignalPayload {
   tp1?: number;
   tp2?: number;
   tp3?: number;
+  tpAllocations?: [number, number, number];
   stopLoss?: number;
   explanation?: string;
   status?: SignalStatus;
@@ -76,6 +79,26 @@ function writeLocalJson<T>(key: string, value: T): void {
   } catch {
     // Ignore quota or sandboxed storage errors
   }
+}
+
+function getSavedTpAllocations(signalId: string): [number, number, number] {
+  const map = readLocalJson<Record<string, [number, number, number]>>(LS_TP_ALLOC_KEY, {});
+  const val = map[signalId];
+  if (Array.isArray(val) && val.length === 3) {
+    return [Number(val[0]) || 30, Number(val[1]) || 40, Number(val[2]) || 30];
+  }
+  return [30, 40, 30];
+}
+
+function saveTpAllocations(signalId: string, alloc?: [number, number, number]): [number, number, number] {
+  const normalized: [number, number, number] =
+    Array.isArray(alloc) && alloc.length === 3
+      ? [Number(alloc[0]) || 30, Number(alloc[1]) || 40, Number(alloc[2]) || 30]
+      : [30, 40, 30];
+  const map = readLocalJson<Record<string, [number, number, number]>>(LS_TP_ALLOC_KEY, {});
+  map[signalId] = normalized;
+  writeLocalJson(LS_TP_ALLOC_KEY, map);
+  return normalized;
 }
 
 export function getPriceMonitoringEnabled(): boolean {
@@ -241,6 +264,7 @@ function mapSupabaseSignalRow(sig: Record<string, unknown>): SignalWithLive {
     tp1: Number(sig.tp1),
     tp2: Number(sig.tp2),
     tp3: Number(sig.tp3),
+    tpAllocations: getSavedTpAllocations(String(sig.id)),
     stopLoss,
     riskRewardRatio: Number(sig.risk_reward_ratio || 1),
     entryReferencePrice:
@@ -514,6 +538,8 @@ export async function publishManualSignal(
   const nowIso = new Date().toISOString();
   const id = `sig_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
 
+  const tpAllocations = saveTpAllocations(id, payload.tpAllocations);
+
   const created: SignalWithLive = {
     id,
     symbol: norm.symbol,
@@ -528,6 +554,7 @@ export async function publishManualSignal(
     tp1: norm.tp1,
     tp2: norm.tp2,
     tp3: norm.tp3,
+    tpAllocations,
     stopLoss: norm.stopLoss,
     riskRewardRatio: norm.riskRewardRatio,
     entryReferencePrice: norm.refEntry,
@@ -594,6 +621,10 @@ export async function updateSignalById(
   const reward = direction === 'SHORT' ? refEntry - tp2 : tp2 - refEntry;
   const nextStatus = patch.status ?? existing.status;
 
+  const tpAllocations = patch.tpAllocations
+    ? saveTpAllocations(signalId, patch.tpAllocations)
+    : existing.tpAllocations || getSavedTpAllocations(signalId);
+
   const updated: SignalWithLive = {
     ...existing,
     ...patch,
@@ -603,6 +634,7 @@ export async function updateSignalById(
     tp1,
     tp2,
     tp3,
+    tpAllocations,
     stopLoss,
     direction,
     accessTier: patch.accessTier ?? existing.accessTier ?? 'FREE',
@@ -875,17 +907,23 @@ export async function evaluateActiveSignalsNow(
   const extraPrices = new Map<string, number>();
   await Promise.all(
     missingSymbols.slice(0, 10).map(async (sym) => {
-      try {
-        const res = await fetch(
-          `https://api.binance.com/api/v3/ticker/price?symbol=${encodeURIComponent(sym)}`,
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { price?: string };
-          const p = Number(data.price);
-          if (Number.isFinite(p) && p > 0) extraPrices.set(sym, p);
+      for (const base of [
+        'https://api.binance.com/api/v3',
+        'https://data-api.binance.vision/api/v3',
+      ]) {
+        try {
+          const res = await fetch(`${base}/ticker/price?symbol=${encodeURIComponent(sym)}`);
+          if (res.ok) {
+            const data = (await res.json()) as { price?: string };
+            const p = Number(data.price);
+            if (Number.isFinite(p) && p > 0) {
+              extraPrices.set(sym, p);
+              break;
+            }
+          }
+        } catch {
+          // Try next Binance public mirror
         }
-      } catch {
-        // Ignore single pair fetch failure
       }
     }),
   );

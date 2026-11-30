@@ -13,6 +13,8 @@ import {
   LineChart,
   LogOut,
   Menu,
+  MoreHorizontal,
+  Radar,
   ScanLine,
   ShieldCheck,
   Signal,
@@ -50,6 +52,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   );
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [pendingProCount, setPendingProCount] = useState(0);
   const currentPath = route.split('?')[0];
 
@@ -119,15 +122,32 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
   ];
 
   const mobileTabs = [
-    { path: user ? '/dashboard' : '/', label: t.nav.home, icon: Home },
-    { path: '/markets', label: t.nav.markets, icon: Activity },
-    { path: '/ai', label: t.nav.ai, icon: Bot },
+    { path: '/dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
     { path: '/signals', label: t.nav.signals, icon: Signal },
-    { path: '/profile', label: t.nav.profile, icon: User },
+    { path: '/markets', label: t.nav.markets, icon: Radar },
+    { path: '/ai/vision', label: t.nav.vision, icon: ScanLine },
   ];
+
+  const morePaths = new Set([
+    '/profile',
+    '/pricing',
+    '/ai',
+    '/charts',
+    '/watchlist',
+    '/portfolio',
+    '/calculator',
+    '/alerts',
+    '/notifications',
+    '/admin',
+    '/admin/signals',
+    '/admin/users',
+    '/admin/settings',
+  ]);
+  const isMoreActive = morePaths.has(currentPath) || moreSheetOpen;
 
   const go = (path: string) => {
     setMobileMenuOpen(false);
+    setMoreSheetOpen(false);
     navigate(path);
   };
 
@@ -353,9 +373,77 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Mobile Fixed Bottom Navigation (Home, Markets, AI Analysis, Signals, Profile) */}
+      {/* Mobile More / Account Bottom Sheet */}
+      {moreSheetOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setMoreSheetOpen(false)}
+          />
+          <div className="relative z-10 bg-[#0A0F18] border-t border-white/15 rounded-t-2xl p-4 pb-6 space-y-4 max-h-[82vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#F8FAFC]">
+                <User className="w-4 h-4 text-[#D4AF37]" />
+                <span>{language === 'ar' ? 'حسابي والمزيد' : 'Account & More'}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreSheetOpen(false)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { path: '/profile', label: t.nav.profile, icon: User },
+                { path: '/pricing', label: t.nav.pricing, icon: CreditCard },
+                { path: '/ai', label: t.nav.ai, icon: Bot },
+                { path: '/charts', label: t.nav.charts, icon: CandlestickChart },
+                { path: '/watchlist', label: t.nav.watchlist, icon: Star },
+                { path: '/portfolio', label: t.nav.portfolio, icon: Briefcase },
+                { path: '/calculator', label: t.nav.calculator, icon: Calculator },
+                { path: '/alerts', label: t.nav.alerts, icon: LineChart },
+                { path: '/notifications', label: t.nav.notifications, icon: Bell, badge: unreadCount },
+                ...(hasAdminMetadata
+                  ? [{ path: '/admin', label: t.nav.admin, icon: ShieldCheck, badge: pendingProCount }]
+                  : []),
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = currentPath === item.path;
+                return (
+                  <button
+                    key={item.path}
+                    type="button"
+                    onClick={() => go(item.path)}
+                    className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer ${
+                      active
+                        ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#E5C158]'
+                        : 'bg-[#0D131F] border-white/10 text-slate-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0 text-[#D4AF37]" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.badge === 'number' && item.badge > 0 && (
+                      <span className="font-mono-num text-[11px] font-bold text-[#E5C158]">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Fixed Bottom Navigation: Dashboard, Signals Feed, Radar, Analyzer, Account/More */}
       <nav
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0A0F18]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 h-[58px]"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0A0F18]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-5 h-[56px]"
         aria-label="Mobile Navigation"
       >
         {mobileTabs.map((tab) => {
@@ -364,16 +452,32 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           return (
             <button
               key={tab.path}
+              type="button"
               onClick={() => go(tab.path)}
-              className={`flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
                 active ? 'text-[#E5C158]' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span className="text-[10px] font-medium truncate max-w-full">{tab.label}</span>
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="text-[10px] font-semibold truncate max-w-full leading-tight">
+                {tab.label}
+              </span>
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setMoreSheetOpen((v) => !v)}
+          className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 px-1 transition-colors cursor-pointer ${
+            isMoreActive ? 'text-[#E5C158]' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <MoreHorizontal className="w-4 h-4 shrink-0" />
+          <span className="text-[10px] font-semibold truncate max-w-full leading-tight">
+            {language === 'ar' ? 'المزيد' : 'More'}
+          </span>
+        </button>
       </nav>
     </div>
   );

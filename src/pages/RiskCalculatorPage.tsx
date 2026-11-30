@@ -1,11 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calculator } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
+import { roundSignalPrice } from '../lib/autoSignalScanner.ts';
 import { formatPercent, formatPrice, formatUsd } from '../lib/formatters.ts';
 
 export function RiskCalculatorPage() {
-  const { language, t } = useApp();
+  const { language, t, route, tickerMap } = useApp();
   const isAr = language === 'ar';
+
+  const targetSymbol = useMemo(() => {
+    const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
+    return raw.trim().toUpperCase();
+  }, [route]);
 
   const [accountBalance, setAccountBalance] = useState('10000');
   const [riskPercent, setRiskPercent] = useState('1.5');
@@ -14,6 +20,18 @@ export function RiskCalculatorPage() {
   const [tp1, setTp1] = useState('63000');
   const [tp2, setTp2] = useState('66000');
   const [tp3, setTp3] = useState('70000');
+
+  useEffect(() => {
+    if (!targetSymbol) return;
+    const tk = tickerMap.get(targetSymbol);
+    if (!tk || tk.lastPrice <= 0) return;
+    const p = tk.lastPrice;
+    setEntryPrice(String(roundSignalPrice(p)));
+    setStopLoss(String(roundSignalPrice(p * 0.97)));
+    setTp1(String(roundSignalPrice(p * 1.03)));
+    setTp2(String(roundSignalPrice(p * 1.06)));
+    setTp3(String(roundSignalPrice(p * 1.1)));
+  }, [targetSymbol, tickerMap]);
 
   const calc = useMemo(() => {
     const bal = Number(accountBalance);
