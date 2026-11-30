@@ -1,10 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Crown, History, Infinity as InfinityIcon, ScanLine } from 'lucide-react';
+import { Bot, Crown, History, Infinity as InfinityIcon, KeyRound, ScanLine } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
+import { GeminiKeyPanel } from '../components/GeminiKeyPanel.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import { formatTimestamp } from '../lib/formatters.ts';
 import {
+  GEMINI_KEY_UPDATED_EVENT,
+  formatGeminiApiError,
   getBrowserAiQuota,
+  hasBrowserGeminiKey,
   recordBrowserAiUsage,
   runMarketAnalysisBrowser,
   type BrowserAiQuota,
@@ -18,6 +22,22 @@ export function MourAiPage() {
   const { language, t, navigate, user, isPro, isAdmin, tickers, route } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
+  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
+  const [keySettingsOpen, setKeySettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const syncKey = () => {
+      const ready = hasBrowserGeminiKey();
+      setGeminiReady(ready);
+      if (ready) setError(null);
+    };
+    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   const initialSymbol =
     new URLSearchParams(route.split('?')[1] || '').get('symbol')?.toUpperCase() || 'BTCUSDT';
@@ -87,13 +107,7 @@ export function MourAiPage() {
         return next;
       });
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string'
-            ? err
-            : JSON.stringify(err);
-      setError(msg || 'Analysis failed');
+      setError(formatGeminiApiError(err, language));
     } finally {
       setLoading(false);
     }
@@ -120,15 +134,38 @@ export function MourAiPage() {
           <p className="text-xs text-slate-400 mt-1">{t.ai.disclaimer}</p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => navigate('/ai/vision')}
-          className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D4AF37]/35 bg-[#0D131F] hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#E5C158] flex items-center gap-2 cursor-pointer"
-        >
-          <ScanLine className="w-4 h-4" />
-          <span>{t.nav.vision}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setKeySettingsOpen((prev) => !prev)}
+            className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              geminiReady
+                ? 'border-white/12 bg-[#0D131F] hover:border-[#D4AF37]/40 text-slate-300'
+                : 'border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#E5C158]'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            <span>{isAr ? 'إعداد المفتاح' : 'Key Settings'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/ai/vision')}
+            className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D4AF37]/35 bg-[#0D131F] hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#E5C158] flex items-center gap-2 cursor-pointer"
+          >
+            <ScanLine className="w-4 h-4" />
+            <span>{t.nav.vision}</span>
+          </button>
+        </div>
       </div>
+
+      <GeminiKeyPanel
+        open={keySettingsOpen}
+        onClose={() => setKeySettingsOpen(false)}
+        onSaved={() => {
+          setGeminiReady(true);
+          setError(null);
+        }}
+      />
 
       {/* Analysis Request Form */}
       <form

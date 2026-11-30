@@ -61,7 +61,11 @@ const COIN_FULL_NAMES: Record<string, string> = {
   AAVE: 'Aave',
 };
 
+export const GEMINI_LOCAL_STORAGE_KEY = 'mourtrading_gemini_api_key';
+export const GEMINI_KEY_UPDATED_EVENT = 'mourtrading:gemini-key-updated';
+
 export type GeminiKeySource =
+  | 'localStorage'
   | 'import.meta.env.VITE_GEMINI_API_KEY'
   | 'import.meta.env.GEMINI_API_KEY'
   | 'process.env.GEMINI_API_KEY'
@@ -69,6 +73,18 @@ export type GeminiKeySource =
   | 'none';
 
 export function resolveBrowserGeminiApiKey(): { key: string; source: GeminiKeySource } {
+  try {
+    const fromLocalStorage =
+      typeof localStorage !== 'undefined'
+        ? (localStorage.getItem(GEMINI_LOCAL_STORAGE_KEY) || '').trim()
+        : '';
+    if (fromLocalStorage) {
+      return { key: fromLocalStorage, source: 'localStorage' };
+    }
+  } catch {
+    // ignore storage access issues
+  }
+
   try {
     const fromVite =
       typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY
@@ -116,12 +132,71 @@ export function getBrowserGeminiApiKey(): string {
   return resolveBrowserGeminiApiKey().key;
 }
 
+export function hasBrowserGeminiKey(): boolean {
+  return Boolean(getBrowserGeminiApiKey());
+}
+
+export function saveBrowserGeminiApiKey(rawKey: string): string {
+  const cleaned = rawKey.trim();
+  if (!cleaned) {
+    throw new Error('EMPTY_KEY');
+  }
+  localStorage.setItem(GEMINI_LOCAL_STORAGE_KEY, cleaned);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(GEMINI_KEY_UPDATED_EVENT));
+  }
+  return cleaned;
+}
+
+export function clearBrowserGeminiApiKey(): void {
+  try {
+    localStorage.removeItem(GEMINI_LOCAL_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(GEMINI_KEY_UPDATED_EVENT));
+  }
+}
+
+export function formatGeminiApiError(err: unknown, language: Language): string {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : JSON.stringify(err);
+
+  if (!raw) {
+    return language === 'ar'
+      ? 'حدث خطأ غير متوقع أثناء الاتصال بـ Gemini API.'
+      : 'Unexpected error while calling Gemini API.';
+  }
+
+  if (raw === 'GEMINI_NOT_CONFIGURED') {
+    return language === 'ar'
+      ? 'لم يتم ضبط مفتاح Gemini بعد. يمكنك إدخاله وحفظه من إعدادات المفتاح أعلاه.'
+      : 'Gemini key is not configured yet. Open key settings above to save it.';
+  }
+
+  try {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{')) {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string }; message?: string };
+      const nestedMsg = parsed?.error?.message || parsed?.message;
+      if (nestedMsg) return nestedMsg;
+    }
+  } catch {
+    // keep raw string
+  }
+
+  return raw;
+}
+
 function getClient(): GoogleGenAI {
   const apiKey = getBrowserGeminiApiKey();
   if (!apiKey) {
-    throw new Error(
-      'المتغير VITE_GEMINI_API_KEY غير مقروء في البناء الحالي (تأكد من إضافته في Vercel وعمل Redeploy)',
-    );
+    throw new Error('GEMINI_NOT_CONFIGURED');
   }
   return new GoogleGenAI({ apiKey });
 }
@@ -338,202 +413,526 @@ ${langPrompt}`,
   };
 }
 
-export async function runChartVisionAnalysisBrowser(params: {
-  imageBase64: string;
-  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
-  confirmedSymbol?: string;
-  confirmedTimeframe?: Timeframe | '';
-  tradingStyle: SpotTradingStyle;
-  language: Language;
-}): Promise<AiAnalysisReport> {
-  const ai = getClient();
-  const { imageBase64, mimeType, confirmedSymbol, confirmedTimeframe, tradingStyle, language } = params;
+const MAJOR_PAIR_POOL = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'] as const;
 
-  // Step 1: Detect visible metadata if needed
-  let recognized: ChartRecognizedInfo = {};
-  try {
-    recognized = await detectChartMetadataBrowser(imageBase64, mimeType, language);
-  } catch {
-    recognized = {};
-  }
+const KNOWN_FILENAME_COINS = [
+  'BTC',
+  'ETH',
+  'SOL',
+  'BNB',
+  'XRP',
+  'ADA',
+  'DOGE',
+  'AVAX',
+  'LINK',
+  'DOT',
+  'TRX',
+  'SUI',
+  'TON',
+  'PEPE',
+  'SHIB',
+  'LTC',
+  'NEAR',
+  'ARB',
+  'OP',
+  'APT',
+  'INJ',
+  'UNI',
+  'ATOM',
+  'MATIC',
+  'POL',
+  'FET',
+  'RENDER',
+  'TAO',
+  'AAVE',
+  'BCH',
+  'ETC',
+  'FIL',
+  'RUNE',
+  'SEI',
+  'WIF',
+  'FLOKI',
+  'BONK',
+  'ORDI',
+  'TIA',
+] as const;
 
-  const userPair = normalizeUsdtPair(confirmedSymbol);
-  const resolvedPair = userPair || recognized.pair || '';
-  const resolvedTimeframe: Timeframe =
-    (confirmedTimeframe || recognized.normalizedTimeframe || '4h') as Timeframe;
-  const timeframeUnclear = !confirmedTimeframe && (!recognized.normalizedTimeframe || recognized.timeframeStatus === 'NOT_VISIBLE');
-  const pairUnclear = !resolvedPair;
+const COIN_NAME_ALIASES: Record<string, string> = {
+  BITCOIN: 'BTC',
+  ETHEREUM: 'ETH',
+  SOLANA: 'SOL',
+  RIPPLE: 'XRP',
+  CARDANO: 'ADA',
+  DOGECOIN: 'DOGE',
+  AVALANCHE: 'AVAX',
+  CHAINLINK: 'LINK',
+  POLKADOT: 'DOT',
+  TONCOIN: 'TON',
+  LITECOIN: 'LTC',
+  POLYGON: 'POL',
+};
 
-  // Step 2: Optional real Binance Public API live verification if pair is known
-  let livePrice = 0;
-  let liveSummary: TechnicalIndicatorsSummary | null = null;
-  let liveVerificationNote = '';
+function roundLevel(val: number, referencePrice: number): number {
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const ref = Math.abs(referencePrice || val);
+  if (ref >= 1000) return Number(val.toFixed(2));
+  if (ref >= 1) return Number(val.toFixed(4));
+  if (ref >= 0.01) return Number(val.toFixed(6));
+  return Number(val.toFixed(8));
+}
 
-  if (resolvedPair) {
-    try {
-      const [tickersRes, klines] = await Promise.all([
-        fetchDirectBinanceTickers(250).catch(() => null),
-        fetchDirectBinanceKlines(resolvedPair, resolvedTimeframe, 200).catch(() => []),
-      ]);
-      const match = tickersRes?.tickers.find((t) => t.symbol === resolvedPair);
-      if (match && match.lastPrice > 0) {
-        livePrice = match.lastPrice;
-      } else if (klines.length > 0) {
-        livePrice = klines[klines.length - 1].close;
-      }
-      if (klines.length >= 30) {
-        liveSummary = summarizeIndicators(resolvedPair, resolvedTimeframe, klines);
-      }
-      if (livePrice > 0 && liveSummary) {
-        liveVerificationNote = `Live Binance Spot verification for ${resolvedPair} (${resolvedTimeframe}): lastPrice=${livePrice}, EMA20=${liveSummary.ema20}, EMA50=${liveSummary.ema50}, RSI14=${liveSummary.rsi14}, Supports=${liveSummary.supportLevels.join(',')}, Resistances=${liveSummary.resistanceLevels.join(',')}, MarketStructure=${liveSummary.marketStructure}`;
-      }
-    } catch {
-      liveVerificationNote = 'Live Binance cross-check unavailable; rely strictly on visible chart.';
+function formatCompactPrice(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '—';
+  if (val >= 1000) return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  if (val >= 1) return val.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  if (val >= 0.01) return val.toFixed(5);
+  return val.toFixed(8);
+}
+
+function formatCompactQuoteVol(vol: number): string {
+  if (!Number.isFinite(vol) || vol <= 0) return 'N/A';
+  if (vol >= 1e9) return `$${(vol / 1e9).toFixed(2)}B`;
+  if (vol >= 1e6) return `$${(vol / 1e6).toFixed(1)}M`;
+  return `$${Math.round(vol).toLocaleString('en-US')}`;
+}
+
+export function extractMetadataFromFileName(fileName?: string): {
+  pair: string;
+  timeframe: Timeframe | '';
+} {
+  if (!fileName) return { pair: '', timeframe: '' };
+  const baseName = fileName.replace(/\.[a-z0-9]+$/i, '').toUpperCase();
+  const tokens = baseName.split(/[^A-Z0-9]+/).filter(Boolean);
+
+  let detectedPair = '';
+  for (const tok of tokens) {
+    if (tok.endsWith('USDT') && tok.length >= 6 && tok.length <= 14) {
+      detectedPair = normalizeUsdtPair(tok);
+      if (detectedPair) break;
     }
   }
 
-  const styleDesc = getTradingStyleLabel(tradingStyle, language);
-  const langInstruction =
-    language === 'ar'
-      ? 'اكتب جميع النصوص والتحليلات والسيناريوهات وشروط الإبطال باللغة العربية الفصحى الواضحة والعملية.'
-      : 'Write all narrative text, scenarios, and invalidation conditions in clear, concise English.';
+  if (!detectedPair) {
+    for (const tok of tokens) {
+      if (COIN_NAME_ALIASES[tok]) {
+        detectedPair = `${COIN_NAME_ALIASES[tok]}USDT`;
+        break;
+      }
+      if ((KNOWN_FILENAME_COINS as readonly string[]).includes(tok)) {
+        detectedPair = `${tok}USDT`;
+        break;
+      }
+    }
+  }
 
-  const promptText = `You are Mour AI, a disciplined, realistic Spot-only crypto chart analyst.
-Trading Mode: Spot ONLY (no leverage, no futures, no shorting).
-Trading Style selected by user: ${styleDesc}
-Confirmed/Detected Pair: ${resolvedPair || 'NOT VISIBLE'}
-Confirmed/Detected Timeframe: ${timeframeUnclear ? 'NOT CLEARLY VISIBLE IN CHART' : resolvedTimeframe}
-${liveVerificationNote || 'No external live ticker verified; inspect only what is visibly drawn in the screenshot.'}
+  if (!detectedPair) {
+    const compact = baseName.replace(/[^A-Z0-9]/g, '');
+    const explicitMatch = compact.match(/([A-Z]{2,8})USDT/);
+    if (explicitMatch?.[1]) {
+      detectedPair = normalizeUsdtPair(`${explicitMatch[1]}USDT`);
+    }
+  }
 
-STRICT REALISM & ANTI-HALLUCINATION RULES:
-1. NEVER invent or fabricate price numbers, hidden candle patterns, or indicator values that are not clearly visible in the screenshot or present in the verified Binance facts above.
-2. If candlesticks are blurry/cut off, or if the timeframe is not clearly visible (${timeframeUnclear ? 'TRUE: timeframe is not visible' : 'FALSE'}), explicitly state that in "limitationsAndUncertainty" and "technicalAnalysis" instead of pretending certainty.
-3. Evaluate Market Structure (بنية السوق): higher highs/lows, range consolidation, breakout/breakdown, key liquidity zones.
-4. Provide explicit conditional scenarios:
-   - Bullish Scenario: "إذا أغلق فوق [level] ..." / "If price closes cleanly above..."
-   - Bearish Scenario: "إذا كسر [level] ..." / "If price breaks below..."
-5. Provide explicit Invalidation Conditions (شروط الإبطال) explaining exactly what closes/events invalidate the Spot setup.
-6. Only issue verdict = "BUY" if there is a clear Spot support/momentum setup with healthy risk/reward; otherwise prefer "WAIT" or "AVOID".
-7. ${langInstruction}`;
+  let detectedTf: Timeframe | '' = '';
+  for (const tok of tokens) {
+    const normalized = normalizeChartTimeframe(tok);
+    if (normalized) {
+      detectedTf = normalized;
+      break;
+    }
+  }
+  if (!detectedTf) {
+    const tfMatch = baseName.match(/(?:^|[^A-Z0-9])(1M|5M|15M|1H|4H|1D|1W)(?:$|[^A-Z0-9])/i);
+    if (tfMatch?.[1]) {
+      detectedTf = normalizeChartTimeframe(tfMatch[1]);
+    }
+  }
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [
-      {
-        inlineData: {
-          mimeType,
-          data: imageBase64,
-        },
-      },
-      { text: promptText },
-    ],
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          verdict: { type: Type.STRING },
-          overallDirection: { type: Type.STRING },
-          trendStrength: { type: Type.STRING },
-          marketStructure: { type: Type.STRING },
-          technicalAnalysis: { type: Type.STRING },
-          supportLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-          resistanceLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-          entryJustified: { type: Type.BOOLEAN },
-          entryLow: { type: Type.NUMBER },
-          entryHigh: { type: Type.NUMBER },
-          entryNote: { type: Type.STRING },
-          tp1: { type: Type.NUMBER },
-          tp2: { type: Type.NUMBER },
-          tp3: { type: Type.NUMBER },
-          stopLoss: { type: Type.NUMBER },
-          invalidationLevel: { type: Type.NUMBER },
-          invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          bullishScenario: { type: Type.STRING },
-          bearishScenario: { type: Type.STRING },
-          riskLevel: { type: Type.STRING },
-          confidenceScore: { type: Type.NUMBER },
-          confidenceExplanation: { type: Type.STRING },
-          supportingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          opposingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          technicalReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          limitationsAndUncertainty: { type: Type.STRING },
-          verifiedMarketFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-          aiInterpretations: { type: Type.ARRAY, items: { type: Type.STRING } },
-        },
-        required: [
-          'verdict',
-          'overallDirection',
-          'marketStructure',
-          'technicalAnalysis',
-          'bullishScenario',
-          'bearishScenario',
-          'limitationsAndUncertainty',
-        ],
-      },
-    },
-  });
+  return { pair: detectedPair, timeframe: detectedTf };
+}
 
-  const data = JSON.parse(response.text || '{}') as Record<string, unknown>;
-  const rawVerdict = String(data.verdict || 'WAIT').toUpperCase();
-  const verdict: AiAnalysisReport['verdict'] =
-    rawVerdict === 'BUY' ? 'BUY' : rawVerdict === 'AVOID' ? 'AVOID' : 'WAIT';
+export async function selectActiveMajorPairFromMarket(
+  language: Language,
+): Promise<{
+  symbol: string;
+  reason: string;
+}> {
+  try {
+    const tickersRes = await fetchDirectBinanceTickers(150);
+    const majorTickers = tickersRes.tickers.filter((t) =>
+      (MAJOR_PAIR_POOL as readonly string[]).includes(t.symbol),
+    );
 
-  const toNumOrNull = (val: unknown): number | null => {
-    const n = Number(val);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  };
-  const toNumArray = (val: unknown): number[] =>
-    Array.isArray(val) ? val.map(Number).filter((n) => Number.isFinite(n) && n > 0) : [];
-  const toStrArray = (val: unknown): string[] =>
-    Array.isArray(val) ? val.map((x) => String(x || '').trim()).filter(Boolean) : [];
+    if (majorTickers.length > 0) {
+      const scored = majorTickers
+        .map((t) => {
+          const momentumScore = Math.abs(t.priceChangePercent || 0) * 1.6;
+          const liquidityScore = Math.log10(Math.max(t.quoteVolume || 1, 1)) * 0.45;
+          return { ticker: t, score: momentumScore + liquidityScore };
+        })
+        .sort((a, b) => b.score - a.score);
 
-  const entryLow = toNumOrNull(data.entryLow);
-  const entryHigh = toNumOrNull(data.entryHigh) ?? entryLow;
-  const tp1 = toNumOrNull(data.tp1);
-  const tp2 = toNumOrNull(data.tp2);
-  const tp3 = toNumOrNull(data.tp3);
-  const stopLoss = toNumOrNull(data.stopLoss);
-  const metrics = computeRiskMetrics(entryLow, entryHigh, tp1, tp2, tp3, stopLoss);
+      const best = scored[0].ticker;
+      const pctStr = `${best.priceChangePercent >= 0 ? '+' : ''}${best.priceChangePercent.toFixed(2)}%`;
+      const volStr = formatCompactQuoteVol(best.quoteVolume);
 
-  const baseAsset = resolvedPair ? resolvedPair.replace(/USDT$/, '') : '';
-  const coinName = baseAsset ? COIN_FULL_NAMES[baseAsset] || baseAsset : language === 'ar' ? 'غير محدد' : 'Unknown';
-  const nowIso = new Date().toISOString();
-
-  const rawRisk = String(data.riskLevel || 'MEDIUM').toUpperCase();
-  const riskLevel: AiAnalysisReport['riskLevel'] =
-    rawRisk === 'LOW' ? 'LOW' : rawRisk === 'HIGH' ? 'HIGH' : 'MEDIUM';
-
-  const defaultLimitation = timeframeUnclear
-    ? language === 'ar'
-      ? 'الإطار الزمني غير ظاهر بوضوح في الصورة المرفوعة؛ اعتمد التحليل على البنية السعرية المرئية فقط دون افتراض إطار خفي.'
-      : 'Timeframe is not clearly legible in the screenshot; analysis relies on visible price structure only.'
-    : language === 'ar'
-      ? 'التحليل أداة مساعدة لقراءة الشارت الفوري ولا يضمن أي نتائج مستقبلية.'
-      : 'Chart analysis is an educational decision-support tool and never guarantees market outcomes.';
+      return {
+        symbol: best.symbol,
+        reason:
+          language === 'ar'
+            ? `تم اختيار ${best.symbol} تلقائياً من السوق الحي كأكثر الأزواج الرئيسية نشاطاً الآن (تغير 24س: ${pctStr} · حجم التداول: ${volStr}).`
+            : `Auto-selected ${best.symbol} from live market as the most active major pair (24h: ${pctStr} · Volume: ${volStr}).`,
+      };
+    }
+  } catch {
+    // Fallback to BTCUSDT cleanly
+  }
 
   return {
-    id: `vis_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-    symbol: resolvedPair || 'UNKNOWN',
-    coinName,
-    timeframe: resolvedTimeframe,
-    analysisType: 'vision',
-    verdict,
-    verifiedPrice: livePrice,
-    dataSource: livePrice > 0 ? 'Gemini Vision + Binance Spot API' : 'Gemini Chart Vision Only',
-    dataTimestamp: nowIso,
-    overallDirection: String(data.overallDirection || (language === 'ar' ? 'عرضي' : 'Sideways')),
-    trendStrength: String(data.trendStrength || (language === 'ar' ? 'متوسط' : 'Moderate')),
-    marketStructure: String(data.marketStructure || liveSummary?.marketStructure || ''),
+    symbol: 'BTCUSDT',
+    reason:
+      language === 'ar'
+        ? 'تم اختيار BTCUSDT تلقائياً كزوج مرجعي رئيسي للسوق الفوري.'
+        : 'Auto-selected BTCUSDT as the primary Spot market benchmark.',
+  };
+}
+
+function translateTrendDirection(dir: TechnicalIndicatorsSummary['trendDirection'], language: Language): string {
+  if (language === 'ar') {
+    if (dir === 'BULLISH') return 'صاعد';
+    if (dir === 'BEARISH') return 'هابط';
+    return 'عرضي / متماسك';
+  }
+  if (dir === 'BULLISH') return 'Bullish';
+  if (dir === 'BEARISH') return 'Bearish';
+  return 'Sideways / Range';
+}
+
+function translateTrendStrength(str: TechnicalIndicatorsSummary['trendStrength'], language: Language): string {
+  if (language === 'ar') {
+    if (str === 'STRONG') return 'قوي';
+    if (str === 'MODERATE') return 'متوسط';
+    return 'ضعيف / متذبذب';
+  }
+  if (str === 'STRONG') return 'Strong';
+  if (str === 'MODERATE') return 'Moderate';
+  return 'Weak / Choppy';
+}
+
+function translateMarketStructure(structure: string, language: Language): string {
+  if (language !== 'ar') return structure;
+  if (structure.includes('Higher Highs & Higher Lows')) {
+    return 'قمم صاعدة وقيعان صاعدة (بنية صاعدة)';
+  }
+  if (structure.includes('Lower Highs & Lower Lows')) {
+    return 'قمم هابطة وقيعان هابطة (بنية هابطة)';
+  }
+  if (structure.includes('Expanding Volatility')) {
+    return 'نطاق متوسع بتقلبات مرتفعة (Broadening Range)';
+  }
+  if (structure.includes('Tightening Consolidation')) {
+    return 'تضييق سعري وتماسك عرضي قرب منطقة حسم';
+  }
+  return 'حركة عرضية داخل نطاق أفقي محدد';
+}
+
+function buildDirectTechnicalReport(params: {
+  symbol: string;
+  timeframe: Timeframe;
+  tradingStyle: SpotTradingStyle;
+  language: Language;
+  analysisType: 'vision' | 'market';
+  resolutionMethod: 'manual' | 'image_ocr' | 'filename' | 'live_market_auto';
+  selectionReason: string;
+  fallbackReason?: string;
+  verifiedPrice: number;
+  tickerChange24h?: number;
+  tickerHigh24h?: number;
+  tickerLow24h?: number;
+  tickerQuoteVol?: number;
+  dataSourceLabel: string;
+  summary: TechnicalIndicatorsSummary | null;
+  orderBookImbalance?: { imbalanceRatio: number; spreadPercent: number } | null;
+  recognizedChartInfo?: ChartRecognizedInfo;
+}): AiAnalysisReport {
+  const {
+    symbol,
+    timeframe,
     tradingStyle,
-    technicalAnalysis: String(data.technicalAnalysis || ''),
-    supportLevels: toNumArray(data.supportLevels).length > 0 ? toNumArray(data.supportLevels) : liveSummary?.supportLevels || [],
-    resistanceLevels: toNumArray(data.resistanceLevels).length > 0 ? toNumArray(data.resistanceLevels) : liveSummary?.resistanceLevels || [],
+    language,
+    analysisType,
+    resolutionMethod,
+    selectionReason,
+    fallbackReason,
+    verifiedPrice,
+    tickerChange24h,
+    tickerHigh24h,
+    tickerLow24h,
+    tickerQuoteVol,
+    dataSourceLabel,
+    summary,
+    orderBookImbalance,
+    recognizedChartInfo,
+  } = params;
+
+  const isAr = language === 'ar';
+  const baseAsset = symbol.replace(/USDT$/, '');
+  const coinName = COIN_FULL_NAMES[baseAsset] || baseAsset;
+  const nowIso = new Date().toISOString();
+
+  const refPrice = verifiedPrice > 0 ? verifiedPrice : summary?.lastPrice || 0;
+  const atr =
+    summary?.atr14 && summary.atr14 > 0
+      ? summary.atr14
+      : refPrice > 0
+        ? refPrice * (tradingStyle === 'SPOT_SCALP' ? 0.012 : tradingStyle === 'SPOT_SWING' ? 0.025 : 0.018)
+        : 0;
+
+  let supports = (summary?.supportLevels || []).filter((n) => n > 0 && (refPrice <= 0 || n < refPrice));
+  let resistances = (summary?.resistanceLevels || []).filter((n) => n > 0 && (refPrice <= 0 || n > refPrice));
+
+  if (supports.length === 0 && refPrice > 0) {
+    const fallbackLow = tickerLow24h && tickerLow24h < refPrice ? tickerLow24h : refPrice - atr * 1.4;
+    supports = [
+      roundLevel(Math.max(refPrice - atr * 1.1, fallbackLow), refPrice),
+      roundLevel(refPrice - atr * 2.2, refPrice),
+    ].filter((n) => n > 0);
+  }
+  if (resistances.length === 0 && refPrice > 0) {
+    const fallbackHigh = tickerHigh24h && tickerHigh24h > refPrice ? tickerHigh24h : refPrice + atr * 1.6;
+    resistances = [
+      roundLevel(Math.min(refPrice + atr * 1.3, fallbackHigh), refPrice),
+      roundLevel(refPrice + atr * 2.6, refPrice),
+    ].filter((n) => n > 0);
+  }
+
+  const s1 = supports[0] || (refPrice > 0 ? roundLevel(refPrice * 0.975, refPrice) : null);
+  const r1 = resistances[0] || (refPrice > 0 ? roundLevel(refPrice * 1.03, refPrice) : null);
+  const r2 = resistances[1] || (refPrice > 0 ? roundLevel(refPrice * 1.06, refPrice) : null);
+
+  const rsi = summary?.rsi14 ?? null;
+  const ema20 = summary?.ema20 ?? null;
+  const ema50 = summary?.ema50 ?? null;
+  const ema200 = summary?.ema200 ?? null;
+  const macdHist = summary?.macd.histogram ?? null;
+  const volRatio = summary?.volumeRatio ?? null;
+  const trendDir = summary?.trendDirection ?? (tickerChange24h && tickerChange24h > 1.5 ? 'BULLISH' : tickerChange24h && tickerChange24h < -1.5 ? 'BEARISH' : 'SIDEWAYS');
+  const trendStr = summary?.trendStrength ?? 'MODERATE';
+  const rawStructure = summary?.marketStructure || 'Range-bound price action';
+  const localizedStructure = translateMarketStructure(rawStructure, language);
+
+  // Determine Spot setup verdict
+  let verdict: AiAnalysisReport['verdict'] = 'WAIT';
+  if (trendDir === 'BEARISH' && (rsi === null || rsi < 42)) {
+    verdict = 'AVOID';
+  } else if (rsi !== null && rsi > 76) {
+    verdict = 'WAIT';
+  } else if (
+    trendDir === 'BULLISH' &&
+    (rsi === null || (rsi >= 42 && rsi <= 68)) &&
+    refPrice > 0
+  ) {
+    verdict = 'BUY';
+  } else if (rsi !== null && rsi <= 36 && refPrice > 0) {
+    verdict = 'BUY';
+  }
+
+  // Compute realistic Spot entry, SL, TP1/TP2/TP3 aligned to tradingStyle
+  const styleFactor =
+    tradingStyle === 'SPOT_SCALP' ? 0.75 : tradingStyle === 'SPOT_SWING' ? 1.45 : 1.1;
+
+  let entryLow: number | null = null;
+  let entryHigh: number | null = null;
+  let stopLoss: number | null = null;
+  let tp1: number | null = null;
+  let tp2: number | null = null;
+  let tp3: number | null = null;
+
+  if (refPrice > 0) {
+    const anchorLow = s1 && s1 > refPrice * 0.94 ? s1 : refPrice - atr * 0.75 * styleFactor;
+    entryLow = roundLevel(Math.min(anchorLow, refPrice * 0.996), refPrice);
+    entryHigh = roundLevel(Math.max(entryLow * 1.003, refPrice * 0.999), refPrice);
+    if (entryLow >= entryHigh) {
+      entryLow = roundLevel(entryHigh * 0.993, refPrice);
+    }
+
+    const slRaw = entryLow - Math.max(atr * 1.05 * styleFactor, entryLow * 0.012);
+    stopLoss = roundLevel(Math.max(slRaw, refPrice * 0.85), refPrice);
+    if (stopLoss >= entryLow) {
+      stopLoss = roundLevel(entryLow * 0.98, refPrice);
+    }
+
+    const risk = Math.max(entryHigh - stopLoss, refPrice * 0.012);
+    const tp1Floor = roundLevel(entryHigh + risk * 1.35, refPrice);
+    const tp2Floor = roundLevel(entryHigh + risk * 2.25, refPrice);
+    const tp3Floor = roundLevel(entryHigh + risk * 3.3, refPrice);
+
+    tp1 = r1 && r1 > entryHigh * 1.006 ? roundLevel(Math.max(r1, tp1Floor), refPrice) : tp1Floor;
+    tp2 = r2 && r2 > tp1 * 1.006 ? roundLevel(Math.max(r2, tp2Floor), refPrice) : roundLevel(Math.max(tp1 * 1.018, tp2Floor), refPrice);
+    tp3 = roundLevel(Math.max(tp2 * 1.022, tp3Floor), refPrice);
+  }
+
+  const metrics = computeRiskMetrics(entryLow, entryHigh, tp1, tp2, tp3, stopLoss);
+  const styleLabel = getTradingStyleLabel(tradingStyle, language);
+
+  const supportingReasons: string[] = [];
+  const opposingReasons: string[] = [];
+  const technicalReasons: string[] = [];
+
+  if (ema20 && ema50 && refPrice > 0) {
+    if (refPrice > ema20 && ema20 > ema50) {
+      supportingReasons.push(
+        isAr
+          ? `السعر يتداول فوق EMA20 (${formatCompactPrice(ema20)}) و EMA50 (${formatCompactPrice(ema50)}) مما يدعم الزخم الصاعد.`
+          : `Price trades above EMA20 (${formatCompactPrice(ema20)}) and EMA50 (${formatCompactPrice(ema50)}), supporting bullish momentum.`,
+      );
+    } else if (refPrice < ema20 && ema20 < ema50) {
+      opposingReasons.push(
+        isAr
+          ? `السعر دون المتوسطين EMA20 (${formatCompactPrice(ema20)}) و EMA50 (${formatCompactPrice(ema50)}) مما يفرض الحذر في الشراء الفوري.`
+          : `Price remains below EMA20 (${formatCompactPrice(ema20)}) and EMA50 (${formatCompactPrice(ema50)}), weighing on Spot entries.`,
+      );
+    }
+  }
+
+  if (rsi !== null) {
+    technicalReasons.push(
+      isAr
+        ? `مؤشر القوة النسبية RSI(14) عند ${rsi} (${rsi >= 68 ? 'قرب تشبع شرائي' : rsi <= 35 ? 'منطقة تشبع بيعي' : 'منطقة توازن وزخم معتدل'}).`
+        : `RSI(14) sits at ${rsi} (${rsi >= 68 ? 'approaching overbought' : rsi <= 35 ? 'oversold zone' : 'balanced momentum'}).`,
+    );
+    if (rsi >= 45 && rsi <= 65) {
+      supportingReasons.push(
+        isAr ? `قراءة RSI (${rsi}) تمنح مساحة للحركة دون تضخم سعري حاد.` : `RSI (${rsi}) leaves room for continuation without extreme overbought pressure.`,
+      );
+    } else if (rsi > 70) {
+      opposingReasons.push(
+        isAr ? `مؤشر RSI مرتفع (${rsi}) وقد يسبق تهدئة أو إعادة اختبار دعم.` : `Elevated RSI (${rsi}) increases short-term pullback risk.`,
+      );
+    }
+  }
+
+  if (macdHist !== null) {
+    technicalReasons.push(
+      isAr
+        ? `هيستوجرام MACD عند ${macdHist > 0 ? '+' : ''}${macdHist} (${macdHist >= 0 ? 'زخم إيجابي' : 'ضغط بيعي حالي'}).`
+        : `MACD histogram reads ${macdHist > 0 ? '+' : ''}${macdHist} (${macdHist >= 0 ? 'positive impulse' : 'bearish pressure'}).`,
+    );
+  }
+
+  if (volRatio !== null) {
+    technicalReasons.push(
+      isAr
+        ? `نسبة حجم التداول للشمعة الحالية مقارنة بمتوسط 20 شمعة: ${volRatio}x.`
+        : `Current volume ratio vs 20-candle SMA: ${volRatio}x.`,
+    );
+  }
+
+  if (orderBookImbalance) {
+    technicalReasons.push(
+      isAr
+        ? `توازن دفتر الأوامر: ${orderBookImbalance.imbalanceRatio} (فارق السعر Spread: ${orderBookImbalance.spreadPercent}%).`
+        : `Order book imbalance: ${orderBookImbalance.imbalanceRatio} (spread ${orderBookImbalance.spreadPercent}%).`,
+    );
+  }
+
+  if (supportingReasons.length === 0) {
+    supportingReasons.push(
+      isAr
+        ? `وجود مستويات دعم مرجعية واضحة تساعد على ضبط وقف الخسارة بدقة.`
+        : `Clear reference support levels allow disciplined Spot risk definition.`,
+    );
+  }
+  if (opposingReasons.length === 0) {
+    opposingReasons.push(
+      isAr
+        ? `تقلبات السوق اللحظية قد تؤدي إلى كسر كاذب للمناطق القريبة دون تأكيد إغلاق شمعة ${timeframe.toUpperCase()}.`
+        : `Intraday volatility can trigger false breaks prior to ${timeframe.toUpperCase()} candle confirmation.`,
+    );
+  }
+
+  const s1Text = s1 ? `$${formatCompactPrice(s1)}` : isAr ? 'الدعم الأقرب' : 'nearest support';
+  const r1Text = r1 ? `$${formatCompactPrice(r1)}` : isAr ? 'المقاومة الأقرب' : 'nearest resistance';
+  const r2Text = r2 ? `$${formatCompactPrice(r2)}` : isAr ? 'المقاومة التالية' : 'next resistance';
+  const slText = stopLoss ? `$${formatCompactPrice(stopLoss)}` : isAr ? 'مستوى الإبطال' : 'invalidation level';
+
+  const technicalAnalysis = isAr
+    ? `تم تحليل زوج ${symbol} على الإطار الزمني ${timeframe.toUpperCase()} بأسلوب (${styleLabel}) بالاعتماد على البيانات الحية من Binance Spot والمؤشرات الحسابية. السعر الحالي ${refPrice > 0 ? `$${formatCompactPrice(refPrice)}` : 'غير متاح'} مع اتجاه عام ${translateTrendDirection(trendDir, language)} وبنية سوق (${localizedStructure}). ${rsi !== null ? `يقرأ مؤشر RSI(14) مستوى ${rsi}` : ''}${ema20 && ema50 ? `، بينما يتمركز السعر مقارنة بالمتوسطين EMA20 (${formatCompactPrice(ema20)}) و EMA50 (${formatCompactPrice(ema50)})` : ''}. أقرب دعم فني عند ${s1Text} وأقرب مقاومة عند ${r1Text}.`
+    : `Structured ${timeframe.toUpperCase()} Spot analysis for ${symbol} (${styleLabel}) using live Binance Spot candles and mathematical indicators. Current price is ${refPrice > 0 ? `$${formatCompactPrice(refPrice)}` : 'unavailable'} with a ${translateTrendDirection(trendDir, language)} bias and structure (${localizedStructure}). ${rsi !== null ? `RSI(14) is ${rsi}` : ''}${ema20 && ema50 ? ` relative to EMA20 (${formatCompactPrice(ema20)}) and EMA50 (${formatCompactPrice(ema50)})` : ''}. Immediate support lies near ${s1Text} and resistance near ${r1Text}.`;
+
+  const bullishScenario = isAr
+    ? `في حال ثبات السعر أعلى الدعم ${s1Text} مع إغلاق شمعة ${timeframe.toUpperCase()} واضحة فوق المقاومة ${r1Text} بزخم متزايد، يُرجح امتداد الحركة الصاعدة باتجاه ${r2Text}${tp3 ? ` ثم $${formatCompactPrice(tp3)}` : ''}.`
+    : `If price holds above ${s1Text} and confirms a clean ${timeframe.toUpperCase()} close above ${r1Text} with volume expansion, upside continuation toward ${r2Text}${tp3 ? ` and $${formatCompactPrice(tp3)}` : ''} becomes favored.`;
+
+  const bearishScenario = isAr
+    ? `في حال الفشل في اختراق ${r1Text} وكسر الدعم ${s1Text} بإغلاق واضح دون ${slText}، تضعف بنية الشراء الفوري ويميل السعر لاختبار سيولة أدنى في النطاق التالي.`
+    : `If price rejects at ${r1Text} and breaks below ${s1Text} with a confirmed close under ${slText}, the Spot setup invalidates and opens room toward lower liquidity zones.`;
+
+  const invalidationConditions = isAr
+    ? [
+        `إغلاق شمعة ${timeframe.toUpperCase()} كاملة أسفل مستوى الإبطال ${slText}.`,
+        `تحول مؤشر RSI(14) دون 40 مصحوباً بزيادة في أحجام البيع.`,
+      ]
+    : [
+        `Confirmed ${timeframe.toUpperCase()} candle close below invalidation level ${slText}.`,
+        `Momentum breakdown with RSI(14) dropping below 40 on rising sell volume.`,
+      ];
+
+  const verifiedMarketFacts: string[] = [
+    `${isAr ? 'الزوج' : 'Pair'}: ${symbol} (${timeframe.toUpperCase()})`,
+    `${isAr ? 'السعر الحي' : 'Live Price'}: ${refPrice > 0 ? `$${formatCompactPrice(refPrice)}` : 'N/A'}`,
+  ];
+  if (typeof tickerChange24h === 'number') {
+    verifiedMarketFacts.push(
+      `${isAr ? 'تغير 24س' : '24h Change'}: ${tickerChange24h >= 0 ? '+' : ''}${tickerChange24h.toFixed(2)}%`,
+    );
+  }
+  if (typeof tickerQuoteVol === 'number' && tickerQuoteVol > 0) {
+    verifiedMarketFacts.push(`${isAr ? 'حجم تداول 24س' : '24h Volume'}: ${formatCompactQuoteVol(tickerQuoteVol)}`);
+  }
+  if (rsi !== null) verifiedMarketFacts.push(`RSI(14): ${rsi}`);
+  if (ema20 !== null && ema50 !== null) {
+    verifiedMarketFacts.push(`EMA20 / EMA50: ${formatCompactPrice(ema20)} / ${formatCompactPrice(ema50)}`);
+  }
+  if (ema200 !== null) verifiedMarketFacts.push(`EMA200: ${formatCompactPrice(ema200)}`);
+
+  const confidenceScore =
+    verdict === 'BUY'
+      ? trendStr === 'STRONG'
+        ? 76
+        : 66
+      : verdict === 'WAIT'
+        ? 58
+        : 52;
+
+  return {
+    id: `dir_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    symbol,
+    coinName,
+    timeframe,
+    analysisType,
+    verdict,
+    verifiedPrice: refPrice,
+    dataSource: dataSourceLabel,
+    dataTimestamp: nowIso,
+    overallDirection: translateTrendDirection(trendDir, language),
+    trendStrength: translateTrendStrength(trendStr, language),
+    marketStructure: localizedStructure,
+    tradingStyle,
+    technicalAnalysis,
+    supportLevels: supports,
+    resistanceLevels: resistances,
     entryZone: {
-      justified: Boolean(data.entryJustified && entryLow && entryHigh),
+      justified: verdict === 'BUY' && Boolean(entryLow && entryHigh),
       low: entryLow,
       high: entryHigh,
-      note: String(data.entryNote || ''),
+      note: isAr
+        ? verdict === 'BUY'
+          ? 'منطقة تمركز استرشادية قرب الدعم الفني مع الالتزام بوقف الخسارة.'
+          : 'يفضل انتظار تأكيد الإغلاق أو اقتراب السعر من منطقة الدعم الاسترشادية.'
+        : verdict === 'BUY'
+          ? 'Indicative Spot accumulation zone near support with strict SL discipline.'
+          : 'Prefer waiting for breakout confirmation or pullback toward support zone.',
     },
     tp1,
     tp2,
@@ -542,30 +941,372 @@ STRICT REALISM & ANTI-HALLUCINATION RULES:
     riskRewardRatio: metrics.riskRewardRatio,
     potentialProfitPercent: metrics.potentialProfitPercent,
     potentialLossPercent: metrics.potentialLossPercent,
-    bullishScenario: String(data.bullishScenario || ''),
-    bearishScenario: String(data.bearishScenario || ''),
-    invalidationLevel: toNumOrNull(data.invalidationLevel) ?? stopLoss,
-    invalidationConditions: toStrArray(data.invalidationConditions),
-    riskLevel,
-    confidenceScore: Math.max(0, Math.min(100, Math.round(Number(data.confidenceScore) || 55))),
-    confidenceExplanation: String(data.confidenceExplanation || ''),
-    supportingReasons: toStrArray(data.supportingReasons),
-    opposingReasons: toStrArray(data.opposingReasons),
-    technicalReasons: toStrArray(data.technicalReasons),
-    limitationsAndUncertainty: String(data.limitationsAndUncertainty || defaultLimitation),
-    verifiedMarketFacts: toStrArray(data.verifiedMarketFacts),
-    aiInterpretations: toStrArray(data.aiInterpretations),
-    needsUserConfirmation: pairUnclear || timeframeUnclear,
-    recognizedChartInfo: {
-      ...recognized,
-      pair: userPair || recognized.pair || '',
-      pairStatus: userPair ? 'CONFIRMED' : recognized.pairStatus || 'NOT_VISIBLE',
-      timeframe: confirmedTimeframe ? confirmedTimeframe.toUpperCase() : recognized.timeframe || '',
-      normalizedTimeframe: (confirmedTimeframe || recognized.normalizedTimeframe || '') as Timeframe | '',
-      timeframeStatus: confirmedTimeframe ? 'CONFIRMED' : recognized.timeframeStatus || 'NOT_VISIBLE',
-    },
+    bullishScenario,
+    bearishScenario,
+    invalidationLevel: stopLoss,
+    invalidationConditions,
+    riskLevel:
+      summary?.volatilityState === 'HIGH'
+        ? 'HIGH'
+        : verdict === 'BUY' && metrics.riskRewardRatio && metrics.riskRewardRatio >= 2
+          ? 'LOW'
+          : 'MEDIUM',
+    confidenceScore,
+    confidenceExplanation: isAr
+      ? `تم احتساب التوافق من تقاطع المتوسطات (EMA) ومؤشر RSI(14) ومستويات الدعوم والمقاومات على فريم ${timeframe.toUpperCase()}.`
+      : `Confluence derived from EMA alignment, RSI(14), and structural support/resistance on ${timeframe.toUpperCase()}.`,
+    supportingReasons,
+    opposingReasons,
+    technicalReasons,
+    limitationsAndUncertainty: isAr
+      ? 'هذا التقرير ناتج عن المحرك الفني المباشر المبني على البيانات الحية والمؤشرات الحسابية، وهو تحليل فني استرشادي فقط ولا يُعد نصيحة مالية مضمونة.'
+      : 'Generated by the Direct Technical Engine using live market data and quantitative indicators. Indicative educational analysis only — not guaranteed financial advice.',
+    verifiedMarketFacts,
+    aiInterpretations: isAr
+      ? [
+          'تم ضبط المستويات بما يتناسب مع التقلب اللحظي (ATR) وأسلوب التداول الفوري المختار.',
+          'التداول الفوري (Spot) يفترض إدارة رأس المال وعدم ملاحقة الشموع الخضراء المفاجئة.',
+        ]
+      : [
+          'Levels are calibrated using live ATR volatility and your selected Spot trading style.',
+          'Spot discipline avoids chasing vertical candles and respects invalidation levels.',
+        ],
+    needsUserConfirmation: false,
+    recognizedChartInfo,
+    symbolResolutionMethod: resolutionMethod,
+    symbolSelectionReason: selectionReason,
+    analysisEngine: 'direct_technical',
+    engineFallbackReason: fallbackReason,
     createdAt: nowIso,
   };
+}
+
+export async function runChartVisionAnalysisBrowser(params: {
+  imageBase64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  fileName?: string;
+  confirmedSymbol?: string;
+  confirmedTimeframe?: Timeframe | '';
+  tradingStyle: SpotTradingStyle;
+  language: Language;
+}): Promise<AiAnalysisReport> {
+  const {
+    imageBase64,
+    mimeType,
+    fileName,
+    confirmedSymbol,
+    confirmedTimeframe,
+    tradingStyle,
+    language,
+  } = params;
+  const isAr = language === 'ar';
+
+  const fileExtracted = extractMetadataFromFileName(fileName);
+  const userPair = normalizeUsdtPair(confirmedSymbol);
+
+  // Step 1: Resolve metadata via Gemini OCR only if Gemini key exists
+  let recognized: ChartRecognizedInfo = {};
+  if (hasBrowserGeminiKey() && imageBase64) {
+    try {
+      recognized = await detectChartMetadataBrowser(imageBase64, mimeType, language);
+    } catch {
+      recognized = {};
+    }
+  }
+
+  // Step 2: Determine pair and method cleanly (manual -> image_ocr -> filename -> live_market_auto)
+  let resolvedPair = '';
+  let resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = 'live_market_auto';
+  let selectionReason = '';
+
+  if (userPair) {
+    resolvedPair = userPair;
+    resolutionMethod = 'manual';
+    selectionReason = isAr
+      ? `تم اعتماد الزوج ${userPair} بناءً على اختيارك المباشر.`
+      : `Using ${userPair} from your manual selection.`;
+  } else if (recognized.pair && recognized.pairStatus !== 'NOT_VISIBLE') {
+    resolvedPair = recognized.pair;
+    resolutionMethod = 'image_ocr';
+    selectionReason = isAr
+      ? `تم استخراج الزوج ${recognized.pair} تلقائياً من صورة الشارت.`
+      : `Extracted ${recognized.pair} automatically from the chart image.`;
+  } else if (fileExtracted.pair) {
+    resolvedPair = fileExtracted.pair;
+    resolutionMethod = 'filename';
+    selectionReason = isAr
+      ? `تم استخلاص الزوج ${fileExtracted.pair} تلقائياً من اسم ملف الشارت المرفوع.`
+      : `Extracted ${fileExtracted.pair} automatically from the uploaded filename.`;
+  } else {
+    const autoChoice = await selectActiveMajorPairFromMarket(language);
+    resolvedPair = autoChoice.symbol;
+    resolutionMethod = 'live_market_auto';
+    selectionReason = autoChoice.reason;
+  }
+
+  const resolvedTimeframe: Timeframe =
+    (confirmedTimeframe ||
+      recognized.normalizedTimeframe ||
+      fileExtracted.timeframe ||
+      '4h') as Timeframe;
+
+  // Step 3: Always gather live Binance Spot market data & indicators
+  const [tickersRes, klines, orderBook] = await Promise.all([
+    fetchDirectBinanceTickers(250).catch(() => null),
+    fetchDirectBinanceKlines(resolvedPair, resolvedTimeframe, 220).catch(() => []),
+    fetchDirectBinanceOrderBook(resolvedPair, 15).catch(() => null),
+  ]);
+
+  const match = tickersRes?.tickers.find((t) => t.symbol === resolvedPair);
+  const livePrice =
+    match && match.lastPrice > 0
+      ? match.lastPrice
+      : klines.length > 0
+        ? klines[klines.length - 1].close
+        : 0;
+  const liveSummary =
+    klines.length >= 20 ? summarizeIndicators(resolvedPair, resolvedTimeframe, klines) : null;
+
+  // Step 4: Layer 1 — Try Gemini AI if key exists; on missing key or any failure, fall back seamlessly to Layer 2
+  let fallbackReason: string | undefined;
+  if (hasBrowserGeminiKey()) {
+    try {
+      const ai = getClient();
+      const styleDesc = getTradingStyleLabel(tradingStyle, language);
+      const langInstruction = isAr
+        ? 'اكتب جميع النصوص والتحليلات والسيناريوهات وشروط الإبطال باللغة العربية الفصحى الواضحة والعملية.'
+        : 'Write all narrative text, scenarios, and invalidation conditions in clear, concise English.';
+
+      const liveVerificationNote =
+        livePrice > 0 && liveSummary
+          ? `Live Binance Spot verification for ${resolvedPair} (${resolvedTimeframe}): lastPrice=${livePrice}, EMA20=${liveSummary.ema20}, EMA50=${liveSummary.ema50}, RSI14=${liveSummary.rsi14}, Supports=${liveSummary.supportLevels.join(',')}, Resistances=${liveSummary.resistanceLevels.join(',')}, MarketStructure=${liveSummary.marketStructure}`
+          : livePrice > 0
+            ? `Live Binance Spot price for ${resolvedPair}: lastPrice=${livePrice}`
+            : 'Rely strictly on visible chart structure.';
+
+      const promptText = `You are Mour AI, a disciplined, realistic Spot-only crypto chart analyst.
+Trading Mode: Spot ONLY (no leverage, no futures, no shorting).
+Trading Style selected by user: ${styleDesc}
+Resolved Pair: ${resolvedPair} (${resolutionMethod})
+Resolved Timeframe: ${resolvedTimeframe}
+${liveVerificationNote}
+
+STRICT REALISM & ANTI-HALLUCINATION RULES:
+1. NEVER invent unrealistic prices outside realistic proximity to verifiedPrice (${livePrice || 'chart axis'}).
+2. Evaluate Market Structure (بنية السوق), key Supports & Resistances, explicit conditional Bullish & Bearish Scenarios, and explicit Invalidation Conditions.
+3. Only issue verdict = "BUY" if there is a clear Spot support/momentum setup with healthy risk/reward; otherwise prefer "WAIT" or "AVOID".
+4. Include an educational advisory note in "limitationsAndUncertainty".
+5. ${langInstruction}`;
+
+      const contents: Array<Record<string, unknown>> = [];
+      if (imageBase64) {
+        contents.push({
+          inlineData: {
+            mimeType,
+            data: imageBase64,
+          },
+        });
+      }
+      contents.push({ text: promptText });
+
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              verdict: { type: Type.STRING },
+              overallDirection: { type: Type.STRING },
+              trendStrength: { type: Type.STRING },
+              marketStructure: { type: Type.STRING },
+              technicalAnalysis: { type: Type.STRING },
+              supportLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+              resistanceLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+              entryJustified: { type: Type.BOOLEAN },
+              entryLow: { type: Type.NUMBER },
+              entryHigh: { type: Type.NUMBER },
+              entryNote: { type: Type.STRING },
+              tp1: { type: Type.NUMBER },
+              tp2: { type: Type.NUMBER },
+              tp3: { type: Type.NUMBER },
+              stopLoss: { type: Type.NUMBER },
+              invalidationLevel: { type: Type.NUMBER },
+              invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              bullishScenario: { type: Type.STRING },
+              bearishScenario: { type: Type.STRING },
+              riskLevel: { type: Type.STRING },
+              confidenceScore: { type: Type.NUMBER },
+              confidenceExplanation: { type: Type.STRING },
+              supportingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              opposingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              technicalReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              limitationsAndUncertainty: { type: Type.STRING },
+              verifiedMarketFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
+              aiInterpretations: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'verdict',
+              'overallDirection',
+              'marketStructure',
+              'technicalAnalysis',
+              'bullishScenario',
+              'bearishScenario',
+              'limitationsAndUncertainty',
+            ],
+          },
+        },
+      });
+
+      const data = JSON.parse(response.text || '{}') as Record<string, unknown>;
+      const rawVerdict = String(data.verdict || 'WAIT').toUpperCase();
+      const verdict: AiAnalysisReport['verdict'] =
+        rawVerdict === 'BUY' ? 'BUY' : rawVerdict === 'AVOID' ? 'AVOID' : 'WAIT';
+
+      const toNumOrNull = (val: unknown): number | null => {
+        const n = Number(val);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const toNumArray = (val: unknown): number[] =>
+        Array.isArray(val) ? val.map(Number).filter((n) => Number.isFinite(n) && n > 0) : [];
+      const toStrArray = (val: unknown): string[] =>
+        Array.isArray(val) ? val.map((x) => String(x || '').trim()).filter(Boolean) : [];
+
+      const entryLow = toNumOrNull(data.entryLow);
+      const entryHigh = toNumOrNull(data.entryHigh) ?? entryLow;
+      const tp1 = toNumOrNull(data.tp1);
+      const tp2 = toNumOrNull(data.tp2);
+      const tp3 = toNumOrNull(data.tp3);
+      const stopLoss = toNumOrNull(data.stopLoss);
+      const metrics = computeRiskMetrics(entryLow, entryHigh, tp1, tp2, tp3, stopLoss);
+      const baseAsset = resolvedPair.replace(/USDT$/, '');
+      const nowIso = new Date().toISOString();
+      const rawRisk = String(data.riskLevel || 'MEDIUM').toUpperCase();
+      const riskLevel: AiAnalysisReport['riskLevel'] =
+        rawRisk === 'LOW' ? 'LOW' : rawRisk === 'HIGH' ? 'HIGH' : 'MEDIUM';
+
+      return {
+        id: `vis_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        symbol: resolvedPair,
+        coinName: COIN_FULL_NAMES[baseAsset] || baseAsset,
+        timeframe: resolvedTimeframe,
+        analysisType: imageBase64 ? 'vision' : 'market',
+        verdict,
+        verifiedPrice: livePrice,
+        dataSource:
+          livePrice > 0
+            ? isAr
+              ? 'Gemini AI + بيانات Binance الحية'
+              : 'Gemini AI + Binance Spot API'
+            : 'Gemini Chart Vision',
+        dataTimestamp: nowIso,
+        overallDirection: String(data.overallDirection || (isAr ? 'عرضي' : 'Sideways')),
+        trendStrength: String(data.trendStrength || (isAr ? 'متوسط' : 'Moderate')),
+        marketStructure: String(data.marketStructure || liveSummary?.marketStructure || ''),
+        tradingStyle,
+        technicalAnalysis: String(data.technicalAnalysis || ''),
+        supportLevels:
+          toNumArray(data.supportLevels).length > 0
+            ? toNumArray(data.supportLevels)
+            : liveSummary?.supportLevels || [],
+        resistanceLevels:
+          toNumArray(data.resistanceLevels).length > 0
+            ? toNumArray(data.resistanceLevels)
+            : liveSummary?.resistanceLevels || [],
+        entryZone: {
+          justified: Boolean(data.entryJustified && entryLow && entryHigh),
+          low: entryLow,
+          high: entryHigh,
+          note: String(data.entryNote || ''),
+        },
+        tp1,
+        tp2,
+        tp3,
+        stopLoss,
+        riskRewardRatio: metrics.riskRewardRatio,
+        potentialProfitPercent: metrics.potentialProfitPercent,
+        potentialLossPercent: metrics.potentialLossPercent,
+        bullishScenario: String(data.bullishScenario || ''),
+        bearishScenario: String(data.bearishScenario || ''),
+        invalidationLevel: toNumOrNull(data.invalidationLevel) ?? stopLoss,
+        invalidationConditions: toStrArray(data.invalidationConditions),
+        riskLevel,
+        confidenceScore: Math.max(0, Math.min(100, Math.round(Number(data.confidenceScore) || 60))),
+        confidenceExplanation: String(data.confidenceExplanation || ''),
+        supportingReasons: toStrArray(data.supportingReasons),
+        opposingReasons: toStrArray(data.opposingReasons),
+        technicalReasons: toStrArray(data.technicalReasons),
+        limitationsAndUncertainty: String(
+          data.limitationsAndUncertainty ||
+            (isAr
+              ? 'التحليل استرشادي مبني على البيانات الحية والمؤشرات ولا يُعد نصيحة مالية مضمونة.'
+              : 'Educational decision-support analysis only — not guaranteed financial advice.'),
+        ),
+        verifiedMarketFacts: toStrArray(data.verifiedMarketFacts),
+        aiInterpretations: toStrArray(data.aiInterpretations),
+        needsUserConfirmation: false,
+        recognizedChartInfo: {
+          ...recognized,
+          pair: resolvedPair,
+          pairStatus:
+            resolutionMethod === 'manual' || resolutionMethod === 'image_ocr'
+              ? 'CONFIRMED'
+              : 'ESTIMATED',
+          timeframe: resolvedTimeframe.toUpperCase(),
+          normalizedTimeframe: resolvedTimeframe,
+          timeframeStatus: confirmedTimeframe ? 'CONFIRMED' : recognized.timeframeStatus || 'ESTIMATED',
+        },
+        symbolResolutionMethod: resolutionMethod,
+        symbolSelectionReason: selectionReason,
+        analysisEngine: 'gemini_ai',
+        createdAt: nowIso,
+      };
+    } catch (err) {
+      fallbackReason = formatGeminiApiError(err, language);
+    }
+  } else {
+    fallbackReason = isAr
+      ? 'تم استخدام المحرك الفني المباشر لعدم توفر مفتاح ذكاء اصطناعي خارجي.'
+      : 'Used Direct Technical Engine (no external AI key configured).';
+  }
+
+  // Layer 2: Guaranteed Direct Technical Engine
+  return buildDirectTechnicalReport({
+    symbol: resolvedPair,
+    timeframe: resolvedTimeframe,
+    tradingStyle,
+    language,
+    analysisType: imageBase64 ? 'vision' : 'market',
+    resolutionMethod,
+    selectionReason,
+    fallbackReason,
+    verifiedPrice: livePrice,
+    tickerChange24h: match?.priceChangePercent,
+    tickerHigh24h: match?.highPrice,
+    tickerLow24h: match?.lowPrice,
+    tickerQuoteVol: match?.quoteVolume,
+    dataSourceLabel: isAr
+      ? 'المحرك الفني المباشر · Binance Spot'
+      : 'Direct Technical Engine · Binance Spot',
+    summary: liveSummary,
+    orderBookImbalance: orderBook
+      ? {
+          imbalanceRatio: orderBook.imbalanceRatio,
+          spreadPercent: orderBook.spreadPercent,
+        }
+      : null,
+    recognizedChartInfo: imageBase64
+      ? {
+          ...recognized,
+          pair: resolvedPair,
+          pairStatus: resolutionMethod === 'filename' ? 'ESTIMATED' : 'CONFIRMED',
+          timeframe: resolvedTimeframe.toUpperCase(),
+          normalizedTimeframe: resolvedTimeframe,
+          timeframeStatus: confirmedTimeframe ? 'CONFIRMED' : 'ESTIMATED',
+        }
+      : undefined,
+  });
 }
 
 export async function runMarketAnalysisBrowser(params: {
@@ -574,48 +1315,59 @@ export async function runMarketAnalysisBrowser(params: {
   tradingStyle?: SpotTradingStyle;
   language: Language;
 }): Promise<AiAnalysisReport> {
-  const ai = getClient();
-  const normalizedSymbol = normalizeUsdtPair(params.symbol) || 'BTCUSDT';
+  const isAr = params.language === 'ar';
+  const manualPair = normalizeUsdtPair(params.symbol);
+
+  let resolvedPair = manualPair;
+  let resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = 'manual';
+  let selectionReason = isAr
+    ? `تم اعتماد الزوج ${manualPair} بناءً على اختيارك المباشر.`
+    : `Using ${manualPair} from your selection.`;
+
+  if (!resolvedPair) {
+    const autoChoice = await selectActiveMajorPairFromMarket(params.language);
+    resolvedPair = autoChoice.symbol;
+    resolutionMethod = 'live_market_auto';
+    selectionReason = autoChoice.reason;
+  }
+
   const timeframe = params.timeframe || '4h';
   const tradingStyle = params.tradingStyle || 'SPOT_GENERAL';
   const language = params.language;
 
   const [tickersRes, klines, orderBook] = await Promise.all([
     fetchDirectBinanceTickers(250).catch(() => null),
-    fetchDirectBinanceKlines(normalizedSymbol, timeframe, 260),
-    fetchDirectBinanceOrderBook(normalizedSymbol, 15).catch(() => null),
+    fetchDirectBinanceKlines(resolvedPair, timeframe, 260).catch(() => []),
+    fetchDirectBinanceOrderBook(resolvedPair, 15).catch(() => null),
   ]);
 
-  if (!klines || klines.length < 30) {
-    throw new Error(
-      language === 'ar'
-        ? `تعذر جلب شموع كافية للزوج ${normalizedSymbol} من Binance.`
-        : `Insufficient Binance Spot OHLCV candles for ${normalizedSymbol}.`,
-    );
-  }
+  const summary = klines.length >= 20 ? summarizeIndicators(resolvedPair, timeframe, klines) : null;
+  const ticker = tickersRes?.tickers.find((t) => t.symbol === resolvedPair);
+  const verifiedPrice = ticker?.lastPrice || summary?.lastPrice || 0;
 
-  const summary = summarizeIndicators(normalizedSymbol, timeframe, klines);
-  const ticker = tickersRes?.tickers.find((t) => t.symbol === normalizedSymbol);
-  const verifiedPrice = ticker?.lastPrice || summary.lastPrice;
-  const recentCandles = klines.slice(-12).map((c) => ({
-    t: new Date(c.time * 1000).toISOString().slice(0, 16),
-    o: c.open,
-    h: c.high,
-    l: c.low,
-    c: c.close,
-    v: Number(c.volume.toFixed(2)),
-  }));
+  let fallbackReason: string | undefined;
 
-  const styleDesc = getTradingStyleLabel(tradingStyle, language);
-  const langInstruction =
-    language === 'ar'
-      ? 'اكتب التقرير الكامل باللغة العربية الواضحة والعملية.'
-      : 'Write the entire report in clear, concise English.';
+  if (hasBrowserGeminiKey() && klines.length >= 20 && summary) {
+    try {
+      const ai = getClient();
+      const recentCandles = klines.slice(-12).map((c) => ({
+        t: new Date(c.time * 1000).toISOString().slice(0, 16),
+        o: c.open,
+        h: c.high,
+        l: c.low,
+        c: c.close,
+        v: Number(c.volume.toFixed(2)),
+      }));
 
-  const promptText = `You are Mour AI, a disciplined quantitative Spot-only crypto market analyst.
+      const styleDesc = getTradingStyleLabel(tradingStyle, language);
+      const langInstruction = isAr
+        ? 'اكتب التقرير الكامل باللغة العربية الواضحة والعملية.'
+        : 'Write the entire report in clear, concise English.';
+
+      const promptText = `You are Mour AI, a disciplined quantitative Spot-only crypto market analyst.
 Analyze ONLY using the verified live Binance Spot data provided below. NEVER fabricate numbers outside realistic proximity to verifiedPrice (${verifiedPrice}).
 
-Pair: ${normalizedSymbol}
+Pair: ${resolvedPair}
 Timeframe: ${timeframe}
 Trading Style: ${styleDesc}
 Verified Current Price: ${verifiedPrice}
@@ -629,138 +1381,181 @@ Last 12 Candles: ${JSON.stringify(recentCandles)}
 Rules:
 1. Spot BUY setups only (stopLoss MUST be strictly < entryLow; TP1 < TP2 < TP3 strictly > entryHigh).
 2. State clear Market Structure, Invalidation Conditions, and Conditional Bullish/Bearish Scenarios.
-3. If setup lacks confluence or price is overextended, issue verdict = "WAIT" or "AVOID" instead of forcing a BUY.
+3. Include an educational advisory disclaimer in "limitationsAndUncertainty".
 4. ${langInstruction}`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [{ text: promptText }],
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          verdict: { type: Type.STRING },
-          overallDirection: { type: Type.STRING },
-          trendStrength: { type: Type.STRING },
-          marketStructure: { type: Type.STRING },
-          technicalAnalysis: { type: Type.STRING },
-          entryJustified: { type: Type.BOOLEAN },
-          entryLow: { type: Type.NUMBER },
-          entryHigh: { type: Type.NUMBER },
-          entryNote: { type: Type.STRING },
-          tp1: { type: Type.NUMBER },
-          tp2: { type: Type.NUMBER },
-          tp3: { type: Type.NUMBER },
-          stopLoss: { type: Type.NUMBER },
-          invalidationLevel: { type: Type.NUMBER },
-          invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
-          bullishScenario: { type: Type.STRING },
-          bearishScenario: { type: Type.STRING },
-          riskLevel: { type: Type.STRING },
-          confidenceScore: { type: Type.NUMBER },
-          confidenceExplanation: { type: Type.STRING },
-          supportingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          opposingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          technicalReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-          limitationsAndUncertainty: { type: Type.STRING },
-          verifiedMarketFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
-          aiInterpretations: { type: Type.ARRAY, items: { type: Type.STRING } },
+      const response = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: [{ text: promptText }],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              verdict: { type: Type.STRING },
+              overallDirection: { type: Type.STRING },
+              trendStrength: { type: Type.STRING },
+              marketStructure: { type: Type.STRING },
+              technicalAnalysis: { type: Type.STRING },
+              entryJustified: { type: Type.BOOLEAN },
+              entryLow: { type: Type.NUMBER },
+              entryHigh: { type: Type.NUMBER },
+              entryNote: { type: Type.STRING },
+              tp1: { type: Type.NUMBER },
+              tp2: { type: Type.NUMBER },
+              tp3: { type: Type.NUMBER },
+              stopLoss: { type: Type.NUMBER },
+              invalidationLevel: { type: Type.NUMBER },
+              invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              bullishScenario: { type: Type.STRING },
+              bearishScenario: { type: Type.STRING },
+              riskLevel: { type: Type.STRING },
+              confidenceScore: { type: Type.NUMBER },
+              confidenceExplanation: { type: Type.STRING },
+              supportingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              opposingReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              technicalReasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+              limitationsAndUncertainty: { type: Type.STRING },
+              verifiedMarketFacts: { type: Type.ARRAY, items: { type: Type.STRING } },
+              aiInterpretations: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: [
+              'verdict',
+              'overallDirection',
+              'marketStructure',
+              'technicalAnalysis',
+              'bullishScenario',
+              'bearishScenario',
+              'limitationsAndUncertainty',
+            ],
+          },
         },
-        required: [
-          'verdict',
-          'overallDirection',
-          'marketStructure',
-          'technicalAnalysis',
-          'bullishScenario',
-          'bearishScenario',
-          'limitationsAndUncertainty',
-        ],
-      },
-    },
-  });
+      });
 
-  const data = JSON.parse(response.text || '{}') as Record<string, unknown>;
-  const rawVerdict = String(data.verdict || 'WAIT').toUpperCase();
-  const verdict: AiAnalysisReport['verdict'] =
-    rawVerdict === 'BUY' ? 'BUY' : rawVerdict === 'AVOID' ? 'AVOID' : 'WAIT';
+      const data = JSON.parse(response.text || '{}') as Record<string, unknown>;
+      const rawVerdict = String(data.verdict || 'WAIT').toUpperCase();
+      const verdict: AiAnalysisReport['verdict'] =
+        rawVerdict === 'BUY' ? 'BUY' : rawVerdict === 'AVOID' ? 'AVOID' : 'WAIT';
 
-  const toNumOrNull = (val: unknown): number | null => {
-    const n = Number(val);
-    return Number.isFinite(n) && n > 0 ? n : null;
-  };
-  const toStrArray = (val: unknown): string[] =>
-    Array.isArray(val) ? val.map((x) => String(x || '').trim()).filter(Boolean) : [];
+      const toNumOrNull = (val: unknown): number | null => {
+        const n = Number(val);
+        return Number.isFinite(n) && n > 0 ? n : null;
+      };
+      const toStrArray = (val: unknown): string[] =>
+        Array.isArray(val) ? val.map((x) => String(x || '').trim()).filter(Boolean) : [];
 
-  const entryLow = toNumOrNull(data.entryLow);
-  const entryHigh = toNumOrNull(data.entryHigh) ?? entryLow;
-  const tp1 = toNumOrNull(data.tp1);
-  const tp2 = toNumOrNull(data.tp2);
-  const tp3 = toNumOrNull(data.tp3);
-  const stopLoss = toNumOrNull(data.stopLoss);
-  const metrics = computeRiskMetrics(entryLow, entryHigh, tp1, tp2, tp3, stopLoss);
-  const baseAsset = normalizedSymbol.replace(/USDT$/, '');
-  const nowIso = new Date().toISOString();
-  const rawRisk = String(data.riskLevel || 'MEDIUM').toUpperCase();
-  const riskLevel: AiAnalysisReport['riskLevel'] =
-    rawRisk === 'LOW' ? 'LOW' : rawRisk === 'HIGH' ? 'HIGH' : 'MEDIUM';
+      const entryLow = toNumOrNull(data.entryLow);
+      const entryHigh = toNumOrNull(data.entryHigh) ?? entryLow;
+      const tp1 = toNumOrNull(data.tp1);
+      const tp2 = toNumOrNull(data.tp2);
+      const tp3 = toNumOrNull(data.tp3);
+      const stopLoss = toNumOrNull(data.stopLoss);
+      const metrics = computeRiskMetrics(entryLow, entryHigh, tp1, tp2, tp3, stopLoss);
+      const baseAsset = resolvedPair.replace(/USDT$/, '');
+      const nowIso = new Date().toISOString();
+      const rawRisk = String(data.riskLevel || 'MEDIUM').toUpperCase();
+      const riskLevel: AiAnalysisReport['riskLevel'] =
+        rawRisk === 'LOW' ? 'LOW' : rawRisk === 'HIGH' ? 'HIGH' : 'MEDIUM';
 
-  return {
-    id: `mkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-    symbol: normalizedSymbol,
-    coinName: COIN_FULL_NAMES[baseAsset] || baseAsset,
+      return {
+        id: `mkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        symbol: resolvedPair,
+        coinName: COIN_FULL_NAMES[baseAsset] || baseAsset,
+        timeframe,
+        analysisType: 'market',
+        verdict,
+        verifiedPrice,
+        dataSource:
+          tickersRes?.source === 'coingecko-fallback'
+            ? 'Gemini AI + CoinGecko & Binance'
+            : isAr
+              ? 'Gemini AI + بيانات Binance الحية'
+              : 'Gemini AI + Binance Public Spot API',
+        dataTimestamp: nowIso,
+        overallDirection: String(data.overallDirection || summary.trendDirection),
+        trendStrength: String(data.trendStrength || summary.trendStrength),
+        marketStructure: String(data.marketStructure || summary.marketStructure),
+        tradingStyle,
+        technicalAnalysis: String(data.technicalAnalysis || ''),
+        supportLevels: summary.supportLevels,
+        resistanceLevels: summary.resistanceLevels,
+        entryZone: {
+          justified: Boolean(data.entryJustified && entryLow && entryHigh),
+          low: entryLow,
+          high: entryHigh,
+          note: String(data.entryNote || ''),
+        },
+        tp1,
+        tp2,
+        tp3,
+        stopLoss,
+        riskRewardRatio: metrics.riskRewardRatio,
+        potentialProfitPercent: metrics.potentialProfitPercent,
+        potentialLossPercent: metrics.potentialLossPercent,
+        bullishScenario: String(data.bullishScenario || ''),
+        bearishScenario: String(data.bearishScenario || ''),
+        invalidationLevel: toNumOrNull(data.invalidationLevel) ?? stopLoss,
+        invalidationConditions: toStrArray(data.invalidationConditions),
+        riskLevel,
+        confidenceScore: Math.max(0, Math.min(100, Math.round(Number(data.confidenceScore) || 60))),
+        confidenceExplanation: String(data.confidenceExplanation || ''),
+        supportingReasons: toStrArray(data.supportingReasons),
+        opposingReasons: toStrArray(data.opposingReasons),
+        technicalReasons: toStrArray(data.technicalReasons),
+        limitationsAndUncertainty: String(
+          data.limitationsAndUncertainty ||
+            (isAr
+              ? 'التحليل استرشادي مبني على البيانات اللحظية ولا يُعد نصيحة مالية مضمونة.'
+              : 'Indicative analysis based on live Spot data — not guaranteed financial advice.'),
+        ),
+        verifiedMarketFacts:
+          toStrArray(data.verifiedMarketFacts).length > 0
+            ? toStrArray(data.verifiedMarketFacts)
+            : [
+                `Price: $${verifiedPrice}`,
+                `RSI(14): ${summary.rsi14 ?? 'N/A'}`,
+                `EMA20 / EMA50: ${summary.ema20 ?? 'N/A'} / ${summary.ema50 ?? 'N/A'}`,
+                `Structure: ${summary.marketStructure}`,
+              ],
+        aiInterpretations: toStrArray(data.aiInterpretations),
+        symbolResolutionMethod: resolutionMethod,
+        symbolSelectionReason: selectionReason,
+        analysisEngine: 'gemini_ai',
+        createdAt: nowIso,
+      };
+    } catch (err) {
+      fallbackReason = formatGeminiApiError(err, language);
+    }
+  } else if (!hasBrowserGeminiKey()) {
+    fallbackReason = isAr
+      ? 'تم استخدام المحرك الفني المباشر لعدم توفر مفتاح ذكاء اصطناعي خارجي.'
+      : 'Used Direct Technical Engine (no external AI key configured).';
+  }
+
+  return buildDirectTechnicalReport({
+    symbol: resolvedPair,
     timeframe,
-    analysisType: 'market',
-    verdict,
-    verifiedPrice,
-    dataSource: tickersRes?.source === 'coingecko-fallback' ? 'Binance Klines + CoinGecko Feed' : 'Binance Public Spot API',
-    dataTimestamp: nowIso,
-    overallDirection: String(data.overallDirection || summary.trendDirection),
-    trendStrength: String(data.trendStrength || summary.trendStrength),
-    marketStructure: String(data.marketStructure || summary.marketStructure),
     tradingStyle,
-    technicalAnalysis: String(data.technicalAnalysis || ''),
-    supportLevels: summary.supportLevels,
-    resistanceLevels: summary.resistanceLevels,
-    entryZone: {
-      justified: Boolean(data.entryJustified && entryLow && entryHigh),
-      low: entryLow,
-      high: entryHigh,
-      note: String(data.entryNote || ''),
-    },
-    tp1,
-    tp2,
-    tp3,
-    stopLoss,
-    riskRewardRatio: metrics.riskRewardRatio,
-    potentialProfitPercent: metrics.potentialProfitPercent,
-    potentialLossPercent: metrics.potentialLossPercent,
-    bullishScenario: String(data.bullishScenario || ''),
-    bearishScenario: String(data.bearishScenario || ''),
-    invalidationLevel: toNumOrNull(data.invalidationLevel) ?? stopLoss,
-    invalidationConditions: toStrArray(data.invalidationConditions),
-    riskLevel,
-    confidenceScore: Math.max(0, Math.min(100, Math.round(Number(data.confidenceScore) || 60))),
-    confidenceExplanation: String(data.confidenceExplanation || ''),
-    supportingReasons: toStrArray(data.supportingReasons),
-    opposingReasons: toStrArray(data.opposingReasons),
-    technicalReasons: toStrArray(data.technicalReasons),
-    limitationsAndUncertainty: String(
-      data.limitationsAndUncertainty ||
-        (language === 'ar'
-          ? 'التحليل أداة مساعدة مبنية على بيانات السوق اللحظية ولا يضمن نتائج مستقبلية.'
-          : 'Analysis is based on live Spot data and does not guarantee future price action.'),
-    ),
-    verifiedMarketFacts:
-      toStrArray(data.verifiedMarketFacts).length > 0
-        ? toStrArray(data.verifiedMarketFacts)
-        : [
-            `Price: $${verifiedPrice}`,
-            `RSI(14): ${summary.rsi14 ?? 'N/A'}`,
-            `EMA20 / EMA50: ${summary.ema20 ?? 'N/A'} / ${summary.ema50 ?? 'N/A'}`,
-            `Structure: ${summary.marketStructure}`,
-          ],
-    aiInterpretations: toStrArray(data.aiInterpretations),
-    createdAt: nowIso,
-  };
+    language,
+    analysisType: 'market',
+    resolutionMethod,
+    selectionReason,
+    fallbackReason,
+    verifiedPrice,
+    tickerChange24h: ticker?.priceChangePercent,
+    tickerHigh24h: ticker?.highPrice,
+    tickerLow24h: ticker?.lowPrice,
+    tickerQuoteVol: ticker?.quoteVolume,
+    dataSourceLabel: isAr
+      ? 'المحرك الفني المباشر · Binance Spot'
+      : 'Direct Technical Engine · Binance Spot',
+    summary,
+    orderBookImbalance: orderBook
+      ? {
+          imbalanceRatio: orderBook.imbalanceRatio,
+          spreadPercent: orderBook.spreadPercent,
+        }
+      : null,
+  });
 }
+

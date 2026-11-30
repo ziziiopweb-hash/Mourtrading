@@ -1,40 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { BellPlus, Trash2 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
+import {
+  ALERTS_UPDATED_EVENT,
+  createLocalAlert,
+  deleteLocalAlert,
+  evaluateAlertsAgainstTickers,
+  readLocalAlerts,
+  resolveAlertsScopeUid,
+} from '../lib/alertsStorage.ts';
 import { formatPrice, formatTimestamp } from '../lib/formatters.ts';
-import { ConfigNotice } from '../components/ConfigNotice.tsx';
 import type { PriceAlert } from '../types/trading.ts';
 
-function alertsStorageKey(uid: string): string {
-  return `mourtrading_alerts_v1:${uid}`;
-}
-
-function readLocalAlerts(uid: string): PriceAlert[] {
-  try {
-    const raw = localStorage.getItem(alertsStorageKey(uid));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as PriceAlert[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocalAlerts(uid: string, alerts: PriceAlert[]): void {
-  try {
-    localStorage.setItem(alertsStorageKey(uid), JSON.stringify(alerts.slice(0, 100)));
-  } catch {
-    // Ignore storage error
-  }
-}
-
 export function AlertsPage() {
-  const { language, t, navigate, user, tickers, tickerMap, route, readiness } = useApp();
+  const { language, t, user, tickers, tickerMap, route } = useApp();
   const isAr = language === 'ar';
+  const scopeUid = resolveAlertsScopeUid(user?.uid);
 
-  const initialSymbol = new URLSearchParams(route.split('?')[1] || '').get('symbol')?.toUpperCase() || 'BTCUSDT';
+  const querySymbol = new URLSearchParams(route.split('?')[1] || '').get('symbol')?.toUpperCase() || '';
+  const initialSymbol = querySymbol || 'BTCUSDT';
 
-  const [alerts, setAlerts] = useState<PriceAlert[]>([]);
+  const [alerts, setAlerts] = useState<PriceAlert[]>(() => readLocalAlerts(user?.uid));
   const [symbol, setSymbol] = useState(initialSymbol);
   const [condition, setCondition] = useState<PriceAlert['condition']>('ABOVE');
   const [targetPrice, setTargetPrice] = useState('');
@@ -43,67 +29,63 @@ export function AlertsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!user) return;
-    setAlerts(readLocalAlerts(user.uid));
-  }, [user]);
+    if (querySymbol) {
+      setSymbol(querySymbol);
+    }
+  }, [querySymbol]);
+
+  useEffect(() => {
+    setAlerts(readLocalAlerts(user?.uid));
+    if (typeof window === 'undefined') return;
+
+    const syncAlerts = () => {
+      setAlerts(readLocalAlerts(user?.uid));
+    };
+
+    const handleStorage = (event: StorageEvent) => {
+      if (!event.key || event.key.endsWith(`:${scopeUid}`)) {
+        syncAlerts();
+      }
+    };
+
+    window.addEventListener(ALERTS_UPDATED_EVENT, syncAlerts);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(ALERTS_UPDATED_EVENT, syncAlerts);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [user?.uid, scopeUid]);
 
   // Client-side live trigger evaluation for locally persisted alerts
   useEffect(() => {
-    if (!user || alerts.length === 0 || tickerMap.size === 0) return;
-    let changed = false;
-    const nowIso = new Date().toISOString();
-    const updated = alerts.map((al) => {
-      if (al.status !== 'ACTIVE') return al;
-      const live = tickerMap.get(al.symbol)?.lastPrice;
-      if (typeof live !== 'number' || !Number.isFinite(live)) return al;
-      let hit = false;
-      if (al.condition === 'ABOVE' || al.condition === 'TP_TARGET') {
-        hit = live >= al.targetPrice;
-      } else if (al.condition === 'BELOW' || al.condition === 'SL_TARGET') {
-        hit = live <= al.targetPrice;
-      } else if (al.condition === 'ENTRY_ZONE') {
-        const lo = Math.min(al.targetPrice, al.targetPriceUpper ?? al.targetPrice);
-        const hi = Math.max(al.targetPrice, al.targetPriceUpper ?? al.targetPrice);
-        hit = live >= lo && live <= hi;
-      }
-      if (hit) {
-        changed = true;
-        return { ...al, status: 'TRIGGERED' as const, triggeredAt: nowIso };
-      }
-      return al;
-    });
-    if (changed) {
-      setAlerts(updated);
-      writeLocalAlerts(user.uid, updated);
+    if (alerts.length === 0 || tickerMap.size === 0) return;
+    const result = evaluateAlertsAgainstTickers(user?.uid, alerts, tickerMap);
+    if (result.changed) {
+      setAlerts(result.alerts);
     }
-  }, [user, alerts, tickerMap]);
+  }, [user?.uid, alerts, tickerMap]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) {
-      navigate('/login');
-      return;
-    }
     setError(null);
-    const cleanSymbol = symbol.trim().toUpperCase();
     const numTarget = Number(targetPrice);
     const numUpper = condition === 'ENTRY_ZONE' && targetPriceUpper ? Number(targetPriceUpper) : undefined;
-    if (!cleanSymbol || !Number.isFinite(numTarget) || numTarget <= 0) {
-      setError(isAr ? 'يرجى إدخال رمز العملة والسعر المستهدف بشكل صحيح.' : 'Please enter a valid pair and target price.');
-      return;
-    }
 
     setLoading(true);
     try {
-      const existing = readLocalAlerts(user.uid);
-      const dup = existing.some(
-        (a) =>
-          a.status === 'ACTIVE' &&
-          a.symbol === cleanSymbol &&
-          a.condition === condition &&
-          a.targetPrice === numTarget,
-      );
-      if (dup) {
+      const result = createLocalAlert({
+        uid: user?.uid,
+        symbol,
+        condition,
+        targetPrice: numTarget,
+        targetPriceUpper: numUpper,
+      });
+
+      if (result.error === 'INVALID_INPUT') {
+        setError(isAr ? 'يرجى إدخال رمز العملة والسعر المستهدف بشكل صحيح.' : 'Please enter a valid pair and target price.');
+        return;
+      }
+      if (result.error === 'DUPLICATE') {
         setError(
           isAr
             ? 'يوجد تنبيه نشط مطابق مسجل مسبقاً لهذا السعر.'
@@ -111,20 +93,8 @@ export function AlertsPage() {
         );
         return;
       }
-      const localAlert: PriceAlert = {
-        id: `al_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-        userId: user.uid,
-        symbol: cleanSymbol,
-        condition,
-        targetPrice: numTarget,
-        targetPriceUpper: numUpper,
-        emailNotify: false,
-        status: 'ACTIVE',
-        createdAt: new Date().toISOString(),
-      };
-      const next = [localAlert, ...existing];
-      writeLocalAlerts(user.uid, next);
-      setAlerts(next);
+
+      setAlerts(result.alerts);
       setTargetPrice('');
       setTargetPriceUpper('');
     } finally {
@@ -133,11 +103,8 @@ export function AlertsPage() {
   };
 
   const handleDelete = async (id: string) => {
-    setAlerts((prev) => {
-      const next = prev.filter((a) => a.id !== id);
-      if (user) writeLocalAlerts(user.uid, next);
-      return next;
-    });
+    const next = deleteLocalAlert(user?.uid, id);
+    setAlerts(next);
   };
 
   const livePrice = tickerMap.get(symbol)?.lastPrice;
@@ -151,21 +118,10 @@ export function AlertsPage() {
         </h1>
         <p className="text-xs text-slate-400 mt-1">
           {isAr
-            ? 'مراقبة خادمية مستمرة للأسعار ومناطق الدخول والأهداف ووقف الخسارة بدون تكرار'
-            : 'Background server-monitored price, entry zone, TP, and SL alerts with duplicate prevention'}
+            ? 'مراقبة محلية مستمرة للأسعار ومناطق الدخول والأهداف ووقف الخسارة بدون تكرار'
+            : 'Live browser-monitored price, entry zone, TP, and SL alerts with duplicate prevention'}
         </p>
       </div>
-
-      {readiness && !readiness.clerk.configured && (
-        <ConfigNotice
-          message={
-            isAr
-              ? 'حفظ ومراقبة تنبيهات الأسعار يتطلب تهيئة مصادقة Clerk.'
-              : 'Saving and monitoring price alerts requires Clerk authentication configuration.'
-          }
-          missingVars={readiness.clerk.missingVars}
-        />
-      )}
 
       <form
         onSubmit={handleCreate}
@@ -251,7 +207,7 @@ export function AlertsPage() {
           disabled={loading}
           className="min-h-[42px] px-4 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] text-xs font-bold cursor-pointer"
         >
-          {loading ? t.common.loading : user ? (isAr ? 'إنشاء التنبيه' : 'Create Alert') : t.nav.login}
+          {loading ? t.common.loading : isAr ? 'إنشاء التنبيه' : 'Create Alert'}
         </button>
       </form>
 

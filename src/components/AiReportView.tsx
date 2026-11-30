@@ -86,10 +86,51 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
     );
   };
 
+  const resolutionMethodLabel = (() => {
+    const m = report.symbolResolutionMethod;
+    if (m === 'manual') return isAr ? 'اختيار يدوي' : 'Manual Selection';
+    if (m === 'image_ocr') return isAr ? 'من صورة الشارت' : 'Chart Image OCR';
+    if (m === 'filename') return isAr ? 'من اسم الملف' : 'From Filename';
+    if (m === 'live_market_auto') return isAr ? 'اكتشاف تلقائي من السوق الحي' : 'Live Market Auto-Detect';
+    return null;
+  })();
+
+  const isDirectEngine = report.analysisEngine === 'direct_technical';
+
   return (
     <div className="space-y-6">
       {/* Header Verdict Banner */}
       <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-4">
+        {(report.analysisEngine || report.symbolSelectionReason) && (
+          <div className="rounded-xl bg-[#070A0F]/80 border border-white/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                  isDirectEngine
+                    ? 'bg-[#D4AF37]/15 border-[#D4AF37]/40 text-[#E5C158]'
+                    : 'bg-[#10B981]/15 border-[#10B981]/35 text-[#10B981]'
+                }`}
+              >
+                {isDirectEngine
+                  ? isAr
+                    ? 'المحرك الفني المباشر'
+                    : 'Direct Technical Engine'
+                  : isAr
+                    ? 'تحليل Gemini AI'
+                    : 'Gemini AI Engine'}
+              </span>
+              {resolutionMethodLabel && (
+                <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-semibold text-slate-300">
+                  {isAr ? `التحديد: ${resolutionMethodLabel}` : `Method: ${resolutionMethodLabel}`}
+                </span>
+              )}
+            </div>
+            {report.symbolSelectionReason && (
+              <span className="text-[11px] text-slate-300">{report.symbolSelectionReason}</span>
+            )}
+          </div>
+        )}
+
         {isVision && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-4 border-b border-white/10">
             <div className="rounded-xl bg-[#070A0F] border border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2">

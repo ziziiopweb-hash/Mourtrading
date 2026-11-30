@@ -4,16 +4,22 @@ import {
   Bot,
   CheckCircle2,
   Crown,
+  KeyRound,
   Loader2,
   ScanLine,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
+import { GeminiKeyPanel } from '../components/GeminiKeyPanel.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import {
+  GEMINI_KEY_UPDATED_EVENT,
   detectChartMetadataBrowser,
+  extractMetadataFromFileName,
+  formatGeminiApiError,
   getBrowserAiQuota,
+  hasBrowserGeminiKey,
   normalizeUsdtPair,
   recordBrowserAiUsage,
   runChartVisionAnalysisBrowser,
@@ -41,6 +47,25 @@ export function ChartVisionPage() {
   const { language, t, navigate, route, user, isPro, isAdmin } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
+  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
+  const [keySettingsOpen, setKeySettingsOpen] = useState(false);
+
+  useEffect(() => {
+    const syncKey = () => {
+      const ready = hasBrowserGeminiKey();
+      setGeminiReady(ready);
+      if (ready) {
+        setError(null);
+        setDetectWarning(null);
+      }
+    };
+    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+    window.addEventListener('storage', syncKey);
+    return () => {
+      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
+      window.removeEventListener('storage', syncKey);
+    };
+  }, []);
 
   const initialSymbolParam = useMemo(() => {
     const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
@@ -49,6 +74,7 @@ export function ChartVisionPage() {
 
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [imageBase64, setImageBase64] = useState<string>('');
+  const [uploadedFileName, setUploadedFileName] = useState<string>('');
   const [mimeType, setMimeType] = useState<'image/png' | 'image/jpeg' | 'image/webp'>('image/png');
 
   const [confirmedSymbol, setConfirmedSymbol] = useState(initialSymbolParam);
@@ -126,28 +152,36 @@ export function ChartVisionPage() {
   const runAutoDetection = async (
     base64: string,
     imgMime: 'image/png' | 'image/jpeg' | 'image/webp',
+    fileName?: string,
   ) => {
+    const fileHint = extractMetadataFromFileName(fileName);
+    if (fileHint.pair || fileHint.timeframe) {
+      applyDetectedMetadata({
+        coin: fileHint.pair ? fileHint.pair.replace(/USDT$/, '') : '',
+        pair: fileHint.pair,
+        pairStatus: fileHint.pair ? 'ESTIMATED' : 'NOT_VISIBLE',
+        timeframe: fileHint.timeframe ? fileHint.timeframe.toUpperCase() : '',
+        normalizedTimeframe: fileHint.timeframe,
+        timeframeStatus: fileHint.timeframe ? 'ESTIMATED' : 'NOT_VISIBLE',
+        confidence: fileHint.pair ? 'MEDIUM' : 'LOW',
+      });
+    }
+
+    if (!hasBrowserGeminiKey()) {
+      return;
+    }
+
     const seq = ++detectSeqRef.current;
     setDetecting(true);
     setDetectWarning(null);
     try {
       const detected = await detectChartMetadataBrowser(base64, imgMime, language);
       if (seq !== detectSeqRef.current) return;
-      applyDetectedMetadata(detected);
-    } catch (err) {
-      if (seq !== detectSeqRef.current) return;
-      const msg =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string'
-            ? err
-            : JSON.stringify(err);
-      setDetectWarning(
-        msg ||
-          (isAr
-            ? 'تعذر فحص الصورة تلقائياً؛ يمكنك اختيار الزوج أو الإطار يدوياً.'
-            : 'Could not auto-detect chart metadata; please pick pair/timeframe manually.'),
-      );
+      if (detected.pair || detected.normalizedTimeframe) {
+        applyDetectedMetadata(detected);
+      }
+    } catch {
+      // Silently rely on filename or live-market auto-selection without blocking notice
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -182,6 +216,7 @@ export function ChartVisionPage() {
     setAutoPairStatus(null);
     setAutoTfStatus(null);
     setMimeType(nextMime);
+    setUploadedFileName(file.name);
 
     const reader = new FileReader();
     reader.onload = () => {
@@ -190,7 +225,7 @@ export function ChartVisionPage() {
       const base64 = dataUrl.split(',')[1] || '';
       setImageBase64(base64);
       if (base64) {
-        void runAutoDetection(base64, nextMime);
+        void runAutoDetection(base64, nextMime, file.name);
       }
     };
     reader.readAsDataURL(file);
@@ -214,15 +249,6 @@ export function ChartVisionPage() {
       return;
     }
 
-    if (!imageBase64 && !confirmedSymbol.trim()) {
-      setError(
-        isAr
-          ? 'يرجى رفع صورة الشارت أو اختيار زوج تداول (مثل BTCUSDT) للتحليل الفوري.'
-          : 'Please upload a chart image or select a trading pair (e.g. BTCUSDT) to analyze.',
-      );
-      return;
-    }
-
     setLoading(true);
     setError(null);
     try {
@@ -231,6 +257,7 @@ export function ChartVisionPage() {
         generated = await runChartVisionAnalysisBrowser({
           imageBase64,
           mimeType,
+          fileName: uploadedFileName || undefined,
           confirmedSymbol: confirmedSymbol.trim() || undefined,
           confirmedTimeframe: confirmedTimeframe || undefined,
           tradingStyle,
@@ -246,6 +273,10 @@ export function ChartVisionPage() {
           tradingStyle,
           language,
         });
+        if (!pairManuallyEdited && !confirmedSymbol.trim() && generated.symbol) {
+          setConfirmedSymbol(generated.symbol);
+          setAutoPairStatus('CONFIRMED');
+        }
       }
 
       setReport(generated);
@@ -262,13 +293,7 @@ export function ChartVisionPage() {
         // ignore storage limit
       }
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : typeof err === 'string'
-            ? err
-            : JSON.stringify(err);
-      setError(msg || 'Analysis failed');
+      setError(formatGeminiApiError(err, language));
     } finally {
       setLoading(false);
     }
@@ -322,6 +347,18 @@ export function ChartVisionPage() {
           </div>
           <button
             type="button"
+            onClick={() => setKeySettingsOpen((prev) => !prev)}
+            className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              geminiReady
+                ? 'border-white/12 bg-[#0D131F] hover:border-[#D4AF37]/40 text-slate-300'
+                : 'border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#E5C158]'
+            }`}
+          >
+            <KeyRound className="w-3.5 h-3.5" />
+            <span>{isAr ? 'إعداد المفتاح' : 'Key Settings'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => navigate('/ai')}
             className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#0D131F] hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#E5C158] flex items-center gap-1.5 cursor-pointer"
           >
@@ -330,6 +367,19 @@ export function ChartVisionPage() {
           </button>
         </div>
       </div>
+
+      <GeminiKeyPanel
+        open={keySettingsOpen}
+        onClose={() => setKeySettingsOpen(false)}
+        onSaved={() => {
+          setGeminiReady(true);
+          setError(null);
+          setDetectWarning(null);
+          if (imageBase64) {
+            void runAutoDetection(imageBase64, mimeType, uploadedFileName);
+          }
+        }}
+      />
 
       <form
         onSubmit={handleAnalyze}
@@ -367,6 +417,7 @@ export function ChartVisionPage() {
                 onClick={() => {
                   setPreviewUrl(null);
                   setImageBase64('');
+                  setUploadedFileName('');
                   setDetectedInfo(null);
                   setAutoPairStatus(null);
                   setAutoTfStatus(null);

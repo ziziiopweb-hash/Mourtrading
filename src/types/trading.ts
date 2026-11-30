@@ -154,6 +154,10 @@ export interface AiAnalysisReport {
   invalidationConditions?: string[];
   needsUserConfirmation?: boolean;
   recognizedChartInfo?: ChartRecognizedInfo;
+  symbolResolutionMethod?: 'manual' | 'image_ocr' | 'filename' | 'live_market_auto';
+  symbolSelectionReason?: string;
+  analysisEngine?: 'gemini_ai' | 'direct_technical';
+  engineFallbackReason?: string;
   createdAt: string;
 }
 
