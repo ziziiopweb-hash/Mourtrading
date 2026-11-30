@@ -12,10 +12,6 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
-interface Window {
-  __GEMINI_API_KEY__?: string;
-}
-
 declare const process: {
   env?: {
     GEMINI_API_KEY?: string;

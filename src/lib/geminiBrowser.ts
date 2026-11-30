@@ -61,15 +61,10 @@ const COIN_FULL_NAMES: Record<string, string> = {
   AAVE: 'Aave',
 };
 
-const GEMINI_LOCAL_STORAGE_KEY = 'mourtrading_gemini_key';
-export const GEMINI_KEY_UPDATED_EVENT = 'mourtrading:gemini-key-updated';
-
 export type GeminiKeySource =
   | 'import.meta.env.VITE_GEMINI_API_KEY'
   | 'import.meta.env.GEMINI_API_KEY'
   | 'process.env.GEMINI_API_KEY'
-  | 'window.__GEMINI_API_KEY__'
-  | 'localStorage'
   | 'build_define'
   | 'none';
 
@@ -110,30 +105,6 @@ export function resolveBrowserGeminiApiKey(): { key: string; source: GeminiKeySo
     // ignore
   }
 
-  try {
-    const fromWindow =
-      typeof window !== 'undefined' && typeof window.__GEMINI_API_KEY__ === 'string'
-        ? window.__GEMINI_API_KEY__.trim()
-        : '';
-    if (fromWindow) {
-      return { key: fromWindow, source: 'window.__GEMINI_API_KEY__' };
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    const fromLocalStorage =
-      typeof localStorage !== 'undefined'
-        ? (localStorage.getItem(GEMINI_LOCAL_STORAGE_KEY) || '').trim()
-        : '';
-    if (fromLocalStorage) {
-      return { key: fromLocalStorage, source: 'localStorage' };
-    }
-  } catch {
-    // ignore
-  }
-
   if (typeof __MOUR_GEMINI_API_KEY__ === 'string' && __MOUR_GEMINI_API_KEY__.trim()) {
     return { key: __MOUR_GEMINI_API_KEY__.trim(), source: 'build_define' };
   }
@@ -143,41 +114,6 @@ export function resolveBrowserGeminiApiKey(): { key: string; source: GeminiKeySo
 
 export function getBrowserGeminiApiKey(): string {
   return resolveBrowserGeminiApiKey().key;
-}
-
-export function hasBrowserGeminiKey(): boolean {
-  return Boolean(getBrowserGeminiApiKey());
-}
-
-export function saveBrowserGeminiApiKey(rawKey: string): string {
-  const cleaned = rawKey.trim();
-  if (!cleaned) {
-    throw new Error('EMPTY_GEMINI_API_KEY');
-  }
-  try {
-    localStorage.setItem(GEMINI_LOCAL_STORAGE_KEY, cleaned);
-  } catch {
-    // ignore sandboxed storage restriction
-  }
-  if (typeof window !== 'undefined') {
-    window.__GEMINI_API_KEY__ = cleaned;
-    window.dispatchEvent(new Event(GEMINI_KEY_UPDATED_EVENT));
-  }
-  return cleaned;
-}
-
-export function clearBrowserGeminiApiKey(): void {
-  try {
-    localStorage.removeItem(GEMINI_LOCAL_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-  if (typeof window !== 'undefined') {
-    if (window.__GEMINI_API_KEY__) {
-      delete window.__GEMINI_API_KEY__;
-    }
-    window.dispatchEvent(new Event(GEMINI_KEY_UPDATED_EVENT));
-  }
 }
 
 function getClient(): GoogleGenAI {

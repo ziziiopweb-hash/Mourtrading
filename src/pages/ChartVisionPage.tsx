@@ -10,13 +10,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
-import { GeminiKeySetupNotice } from '../components/GeminiKeySetupNotice.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import {
-  GEMINI_KEY_UPDATED_EVENT,
   detectChartMetadataBrowser,
   getBrowserAiQuota,
-  hasBrowserGeminiKey,
   normalizeUsdtPair,
   recordBrowserAiUsage,
   runChartVisionAnalysisBrowser,
@@ -44,24 +41,6 @@ export function ChartVisionPage() {
   const { language, t, navigate, route, user, isPro, isAdmin } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
-  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
-
-  useEffect(() => {
-    const syncKey = () => {
-      const ready = hasBrowserGeminiKey();
-      setGeminiReady(ready);
-      if (ready) {
-        setDetectWarning(null);
-        setError(null);
-      }
-    };
-    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-    window.addEventListener('storage', syncKey);
-    return () => {
-      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-      window.removeEventListener('storage', syncKey);
-    };
-  }, []);
 
   const initialSymbolParam = useMemo(() => {
     const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
@@ -148,15 +127,6 @@ export function ChartVisionPage() {
     base64: string,
     imgMime: 'image/png' | 'image/jpeg' | 'image/webp',
   ) => {
-    if (!hasBrowserGeminiKey()) {
-      setDetectWarning(
-        isAr
-          ? 'مفتاح Gemini AI غير مضبوط — الصق المفتاح أعلاه أو اكتب الزوج والإطار يدوياً.'
-          : 'Gemini API key is not configured — paste your key above or enter pair/timeframe manually.',
-      );
-      return;
-    }
-
     const seq = ++detectSeqRef.current;
     setDetecting(true);
     setDetectWarning(null);
@@ -166,13 +136,14 @@ export function ChartVisionPage() {
       applyDetectedMetadata(detected);
     } catch (err) {
       if (seq !== detectSeqRef.current) return;
-      setDetectWarning(
-        err instanceof Error
-          ? err.message
-          : isAr
+      const msg = err instanceof Error ? err.message : '';
+      if (msg !== 'GEMINI_API_KEY_MISSING') {
+        setDetectWarning(
+          isAr
             ? 'تعذر فحص الصورة تلقائياً؛ يمكنك اختيار الزوج أو الإطار يدوياً.'
             : 'Could not auto-detect chart metadata; please pick pair/timeframe manually.',
-      );
+        );
+      }
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -225,15 +196,6 @@ export function ChartVisionPage() {
     e.preventDefault();
     if (!user) {
       navigate('/login');
-      return;
-    }
-    if (!hasBrowserGeminiKey()) {
-      setGeminiReady(false);
-      setError(
-        isAr
-          ? 'يرجى لصق مفتاح Gemini API في الخانة أعلاه أو ضبط VITE_GEMINI_API_KEY لتشغيل المحلل.'
-          : 'Please paste your Gemini API key above or configure VITE_GEMINI_API_KEY to run the Analyzer.',
-      );
       return;
     }
 
@@ -300,8 +262,8 @@ export function ChartVisionPage() {
       setError(
         msg === 'GEMINI_API_KEY_MISSING'
           ? isAr
-            ? 'مفتاح Gemini API غير متوفر في المتصفح.'
-            : 'Gemini API key is missing.'
+            ? 'خدمة التحليل غير متاحة حالياً.'
+            : 'Analysis service is currently unavailable.'
           : msg,
       );
     } finally {
@@ -365,25 +327,6 @@ export function ChartVisionPage() {
           </button>
         </div>
       </div>
-
-      {!geminiReady && (
-        <GeminiKeySetupNotice
-          title={isAr ? 'مفتاح Gemini AI غير متوفر' : 'Gemini API Key Missing'}
-          message={
-            isAr
-              ? 'لتشغيل المحلل مباشرة من المتصفح، أضف VITE_GEMINI_API_KEY في متغيرات البيئة أو الصق مفتاحك هنا للحفظ والتفعيل الفوري.'
-              : 'To run the browser Analyzer, set VITE_GEMINI_API_KEY in environment variables or paste your key here to save and activate immediately.'
-          }
-          onActivated={() => {
-            setGeminiReady(true);
-            setError(null);
-            setDetectWarning(null);
-            if (imageBase64) {
-              void runAutoDetection(imageBase64, mimeType);
-            }
-          }}
-        />
-      )}
 
       <form
         onSubmit={handleAnalyze}

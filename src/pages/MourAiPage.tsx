@@ -1,13 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Crown, History, Infinity as InfinityIcon, ScanLine } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
-import { GeminiKeySetupNotice } from '../components/GeminiKeySetupNotice.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import { formatTimestamp } from '../lib/formatters.ts';
 import {
-  GEMINI_KEY_UPDATED_EVENT,
   getBrowserAiQuota,
-  hasBrowserGeminiKey,
   recordBrowserAiUsage,
   runMarketAnalysisBrowser,
   type BrowserAiQuota,
@@ -21,21 +18,6 @@ export function MourAiPage() {
   const { language, t, navigate, user, isPro, isAdmin, tickers, route } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
-  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
-
-  useEffect(() => {
-    const syncKey = () => {
-      const ready = hasBrowserGeminiKey();
-      setGeminiReady(ready);
-      if (ready) setError(null);
-    };
-    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-    window.addEventListener('storage', syncKey);
-    return () => {
-      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-      window.removeEventListener('storage', syncKey);
-    };
-  }, []);
 
   const initialSymbol =
     new URLSearchParams(route.split('?')[1] || '').get('symbol')?.toUpperCase() || 'BTCUSDT';
@@ -69,15 +51,6 @@ export function MourAiPage() {
     e.preventDefault();
     if (!user) {
       navigate('/login');
-      return;
-    }
-    if (!hasBrowserGeminiKey()) {
-      setGeminiReady(false);
-      setError(
-        isAr
-          ? 'يرجى لصق مفتاح Gemini API في الخانة أعلاه أو ضبط VITE_GEMINI_API_KEY لتشغيل التحليل.'
-          : 'Please paste your Gemini API key above or configure VITE_GEMINI_API_KEY.',
-      );
       return;
     }
 
@@ -114,7 +87,14 @@ export function MourAiPage() {
         return next;
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Analysis failed');
+      const msg = err instanceof Error ? err.message : 'Analysis failed';
+      setError(
+        msg === 'GEMINI_API_KEY_MISSING'
+          ? isAr
+            ? 'خدمة التحليل غير متاحة حالياً.'
+            : 'Analysis service is currently unavailable.'
+          : msg,
+      );
     } finally {
       setLoading(false);
     }
@@ -150,21 +130,6 @@ export function MourAiPage() {
           <span>{t.nav.vision}</span>
         </button>
       </div>
-
-      {!geminiReady && (
-        <GeminiKeySetupNotice
-          title={isAr ? 'مفتاح Gemini AI غير متوفر' : 'Gemini AI Key Missing'}
-          message={
-            isAr
-              ? 'يعمل المحلل مباشرة عبر المتصفح باستخدام مفتاح البيئة VITE_GEMINI_API_KEY أو GEMINI_API_KEY، أو يمكنك لصق المفتاح هنا لحفظه وتفعيله فوراً.'
-              : 'Mour AI runs directly in the browser using VITE_GEMINI_API_KEY or GEMINI_API_KEY, or paste your key here to save and activate immediately.'
-          }
-          onActivated={() => {
-            setGeminiReady(true);
-            setError(null);
-          }}
-        />
-      )}
 
       {/* Analysis Request Form */}
       <form

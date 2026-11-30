@@ -70,19 +70,16 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Missing Services Banner only if Clerk or Gemini AI are not configured */}
-      {readiness && (!readiness.clerk.configured || !readiness.geminiAi.configured) && (
+      {/* Missing Clerk notice if Clerk is not configured */}
+      {readiness && !readiness.clerk.configured && (
         <ConfigNotice
-          title={isAr ? 'حالة ربط خدمات Clerk و Gemini' : 'Clerk & AI Readiness'}
+          title={isAr ? 'حالة ربط خدمة Clerk' : 'Clerk Readiness'}
           message={
             isAr
-              ? 'بيانات السوق الحية والشارت والمؤشرات وحاسبة المخاطر تعمل مباشرة الآن. لتفعيل الحسابات عبر Clerk وتحليلات Gemini AI، أضف المتغيرات التالية:'
-              : 'Live Binance markets, charts, indicators, and risk calculator are active. To enable Clerk user authentication and Gemini AI analyses, configure these env vars:'
+              ? 'بيانات السوق الحية والشارت والمؤشرات وحاسبة المخاطر تعمل مباشرة الآن. لتفعيل الحسابات عبر Clerk، أضف المتغيرات التالية:'
+              : 'Live Binance markets, charts, indicators, and risk calculator are active. To enable Clerk user authentication, configure these env vars:'
           }
-          missingVars={[
-            ...readiness.clerk.missingVars,
-            ...readiness.geminiAi.missingVars,
-          ]}
+          missingVars={readiness.clerk.missingVars}
         />
       )}
 
