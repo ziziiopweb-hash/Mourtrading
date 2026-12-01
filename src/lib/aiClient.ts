@@ -1,0 +1,261 @@
+import { ApiError, apiFetch } from './api.ts';
+import type {
+  AiAnalysisReport,
+  ChartRecognizedInfo,
+  Language,
+  Timeframe,
+} from '../types/trading.ts';
+
+export type SpotTradingStyle = 'SPOT_SWING' | 'SPOT_SCALP' | 'SPOT_GENERAL';
+
+export interface BrowserAiQuota {
+  used24h: number;
+  limit24h: number | null;
+  remaining24h: number | null;
+  unlimited: boolean;
+}
+
+const FREE_DAILY_AI_LIMIT = 3;
+const VALID_TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
+
+const KNOWN_FILENAME_COINS = [
+  'BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'ADA', 'DOGE', 'AVAX', 'LINK', 'DOT',
+  'TRX', 'SUI', 'TON', 'PEPE', 'SHIB', 'LTC', 'NEAR', 'ARB', 'OP', 'APT',
+  'INJ', 'UNI', 'ATOM', 'MATIC', 'POL', 'FET', 'RENDER', 'TAO', 'AAVE',
+  'BCH', 'ETC', 'FIL', 'RUNE', 'SEI', 'WIF', 'FLOKI', 'BONK', 'ORDI', 'TIA',
+] as const;
+
+const COIN_NAME_ALIASES: Record<string, string> = {
+  BITCOIN: 'BTC',
+  ETHEREUM: 'ETH',
+  SOLANA: 'SOL',
+  RIPPLE: 'XRP',
+  CARDANO: 'ADA',
+  DOGECOIN: 'DOGE',
+  AVALANCHE: 'AVAX',
+  CHAINLINK: 'LINK',
+  POLKADOT: 'DOT',
+  TONCOIN: 'TON',
+  LITECOIN: 'LTC',
+  POLYGON: 'POL',
+};
+
+export function normalizeChartTimeframe(raw?: string): Timeframe | '' {
+  if (!raw) return '';
+  const cleaned = raw.trim().toLowerCase().replace(/\s+/g, '');
+  if (cleaned === '1m' || cleaned === '1min') return '1m';
+  if (cleaned === '5m' || cleaned === '5min') return '5m';
+  if (cleaned === '15m' || cleaned === '15min') return '15m';
+  if (cleaned === '1h' || cleaned === '60m' || cleaned === '1hr' || cleaned === '1hour') return '1h';
+  if (cleaned === '4h' || cleaned === '240m' || cleaned === '4hr' || cleaned === '4hour') return '4h';
+  if (cleaned === '1d' || cleaned === 'd' || cleaned === 'daily' || cleaned === '24h') return '1d';
+  if (cleaned === '1w' || cleaned === 'w' || cleaned === 'weekly') return '1w';
+  return VALID_TIMEFRAMES.includes(cleaned as Timeframe) ? (cleaned as Timeframe) : '';
+}
+
+export function normalizeUsdtPair(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '')
+    .replace(/[-/:_]/g, '')
+    .replace(/\.P$/i, '')
+    .replace(/PERP$/i, '');
+  if (!cleaned || cleaned === 'UNKNOWN' || cleaned === 'NOTVISIBLE' || cleaned === 'NONE') {
+    return '';
+  }
+  if (cleaned.endsWith('USDT') && cleaned.length > 4) return cleaned;
+  if (
+    cleaned.endsWith('USD') &&
+    !cleaned.endsWith('FDUSD') &&
+    !cleaned.endsWith('BUSD') &&
+    cleaned.length > 3
+  ) {
+    return `${cleaned.slice(0, -3)}USDT`;
+  }
+  if (/^[A-Z0-9]{2,12}$/.test(cleaned)) {
+    return `${cleaned}USDT`;
+  }
+  return '';
+}
+
+export function extractMetadataFromFileName(fileName?: string): {
+  pair: string;
+  timeframe: Timeframe | '';
+} {
+  if (!fileName) return { pair: '', timeframe: '' };
+  const baseName = fileName.replace(/\.[a-z0-9]+$/i, '').toUpperCase();
+  const tokens = baseName.split(/[^A-Z0-9]+/).filter(Boolean);
+
+  let detectedPair = '';
+  for (const tok of tokens) {
+    if (tok.endsWith('USDT') && tok.length >= 6 && tok.length <= 14) {
+      detectedPair = normalizeUsdtPair(tok);
+      if (detectedPair) break;
+    }
+  }
+
+  if (!detectedPair) {
+    for (const tok of tokens) {
+      if (COIN_NAME_ALIASES[tok]) {
+        detectedPair = `${COIN_NAME_ALIASES[tok]}USDT`;
+        break;
+      }
+      if ((KNOWN_FILENAME_COINS as readonly string[]).includes(tok)) {
+        detectedPair = `${tok}USDT`;
+        break;
+      }
+    }
+  }
+
+  if (!detectedPair) {
+    const compact = baseName.replace(/[^A-Z0-9]/g, '');
+    const explicitMatch = compact.match(/([A-Z]{2,8})USDT/);
+    if (explicitMatch?.[1]) {
+      detectedPair = normalizeUsdtPair(`${explicitMatch[1]}USDT`);
+    }
+  }
+
+  let detectedTf: Timeframe | '' = '';
+  for (const tok of tokens) {
+    const normalized = normalizeChartTimeframe(tok);
+    if (normalized) {
+      detectedTf = normalized;
+      break;
+    }
+  }
+  if (!detectedTf) {
+    const tfMatch = baseName.match(/(?:^|[^A-Z0-9])(1M|5M|15M|1H|4H|1D|1W)(?:$|[^A-Z0-9])/i);
+    if (tfMatch?.[1]) {
+      detectedTf = normalizeChartTimeframe(tfMatch[1]);
+    }
+  }
+
+  return { pair: detectedPair, timeframe: detectedTf };
+}
+
+export function getBrowserAiQuota(userId: string | undefined, isPro: boolean): BrowserAiQuota {
+  if (isPro) {
+    return { used24h: 0, limit24h: null, remaining24h: null, unlimited: true };
+  }
+  if (!userId) {
+    return {
+      used24h: 0,
+      limit24h: FREE_DAILY_AI_LIMIT,
+      remaining24h: FREE_DAILY_AI_LIMIT,
+      unlimited: false,
+    };
+  }
+  try {
+    const raw = localStorage.getItem(`mourtrading_ai_usage_v1:${userId}`);
+    const parsed = raw ? (JSON.parse(raw) as number[]) : [];
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const valid = Array.isArray(parsed)
+      ? parsed.filter((ts) => typeof ts === 'number' && ts > cutoff)
+      : [];
+    const used24h = valid.length;
+    return {
+      used24h,
+      limit24h: FREE_DAILY_AI_LIMIT,
+      remaining24h: Math.max(0, FREE_DAILY_AI_LIMIT - used24h),
+      unlimited: false,
+    };
+  } catch {
+    return {
+      used24h: 0,
+      limit24h: FREE_DAILY_AI_LIMIT,
+      remaining24h: FREE_DAILY_AI_LIMIT,
+      unlimited: false,
+    };
+  }
+}
+
+export function recordBrowserAiUsage(userId: string | undefined, isPro: boolean): BrowserAiQuota {
+  if (!userId || isPro) {
+    return getBrowserAiQuota(userId, isPro);
+  }
+  try {
+    const key = `mourtrading_ai_usage_v1:${userId}`;
+    const raw = localStorage.getItem(key);
+    const parsed = raw ? (JSON.parse(raw) as number[]) : [];
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const next = [
+      ...(Array.isArray(parsed) ? parsed.filter((ts) => typeof ts === 'number' && ts > cutoff) : []),
+      Date.now(),
+    ];
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota issues
+  }
+  return getBrowserAiQuota(userId, isPro);
+}
+
+export function formatAiError(err: unknown, language: Language): string {
+  if (err instanceof ApiError) {
+    if (err.code === 'SERVICE_NOT_CONFIGURED' && err.missingVars?.includes('GEMINI_API_KEY')) {
+      return language === 'ar'
+        ? 'خدمة التحليل الذكي غير مفعّلة على الخادم بعد. يرجى التحقق من GEMINI_API_KEY في إعدادات الأسرار (Settings > Secrets).'
+        : 'AI analysis service is not configured on the server. Check GEMINI_API_KEY in Settings > Secrets.';
+    }
+    return err.message;
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return language === 'ar'
+    ? 'حدث خطأ غير متوقع أثناء الاتصال بخدمة التحليل.'
+    : 'Unexpected error while contacting the AI analysis service.';
+}
+
+export async function detectChartMetadataViaServer(params: {
+  imageBase64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  language: Language;
+}): Promise<ChartRecognizedInfo> {
+  const res = await apiFetch<{ detected: ChartRecognizedInfo }>('/api/ai/detect-chart', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  return res.detected;
+}
+
+export async function runChartVisionAnalysisViaServer(params: {
+  imageBase64: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  fileName?: string;
+  confirmedSymbol?: string;
+  confirmedTimeframe?: Timeframe | '';
+  tradingStyle: SpotTradingStyle;
+  language: Language;
+}): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
+  return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze-image', {
+    method: 'POST',
+    body: JSON.stringify({
+      imageBase64: params.imageBase64,
+      mimeType: params.mimeType,
+      fileName: params.fileName || undefined,
+      confirmedSymbol: params.confirmedSymbol || undefined,
+      confirmedTimeframe: params.confirmedTimeframe || undefined,
+      tradingStyle: params.tradingStyle,
+      language: params.language,
+    }),
+  });
+}
+
+export async function runMarketAnalysisViaServer(params: {
+  symbol?: string;
+  timeframe: Timeframe;
+  tradingStyle: SpotTradingStyle;
+  language: Language;
+}): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
+  return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze', {
+    method: 'POST',
+    body: JSON.stringify({
+      symbol: params.symbol?.trim() || undefined,
+      timeframe: params.timeframe,
+      tradingStyle: params.tradingStyle,
+      language: params.language,
+    }),
+  });
+}

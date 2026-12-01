@@ -4,12 +4,23 @@ import type { ServiceReadiness } from '../../src/types/trading.ts';
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 const DEFAULT_PROJECT_URL = 'https://szmpxygiitcxuhgmjtiv.supabase.co';
 
+export function getServerGeminiApiKey(): string {
+  return (
+    process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    process.env.GOOGLE_GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.API_KEY ||
+    ''
+  ).trim();
+}
+
 export const ENV = {
   PORT: Number(process.env.PORT || 3000),
   NODE_ENV: process.env.NODE_ENV || 'development',
   APP_URL: process.env.APP_URL || 'http://localhost:3000',
   ADMIN_EMAIL: (process.env.ADMIN_EMAIL || 'jackwilliam2026a@gmail.com').trim().toLowerCase(),
-  GEMINI_API_KEY: (process.env.GEMINI_API_KEY || '').trim(),
+  GEMINI_API_KEY: getServerGeminiApiKey(),
   // Clerk Authentication
   CLERK_PUBLISHABLE_KEY: (
     process.env.VITE_CLERK_PUBLISHABLE_KEY ||
@@ -61,7 +72,7 @@ export function getMissingSupabaseVars(): string[] {
 }
 
 export function getMissingGeminiVars(): string[] {
-  return ENV.GEMINI_API_KEY ? [] : ['GEMINI_API_KEY'];
+  return getServerGeminiApiKey() ? [] : ['GEMINI_API_KEY'];
 }
 
 export function isSupabaseConfigured(): boolean {

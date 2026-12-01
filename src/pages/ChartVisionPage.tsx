@@ -4,29 +4,25 @@ import {
   Bot,
   CheckCircle2,
   Crown,
-  KeyRound,
   Loader2,
   ScanLine,
   Sparkles,
   Upload,
 } from 'lucide-react';
 import { AiReportView } from '../components/AiReportView.tsx';
-import { GeminiKeyPanel } from '../components/GeminiKeyPanel.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import {
-  GEMINI_KEY_UPDATED_EVENT,
-  detectChartMetadataBrowser,
+  detectChartMetadataViaServer,
   extractMetadataFromFileName,
-  formatGeminiApiError,
+  formatAiError,
   getBrowserAiQuota,
-  hasBrowserGeminiKey,
   normalizeUsdtPair,
   recordBrowserAiUsage,
-  runChartVisionAnalysisBrowser,
-  runMarketAnalysisBrowser,
+  runChartVisionAnalysisViaServer,
+  runMarketAnalysisViaServer,
   type BrowserAiQuota,
   type SpotTradingStyle,
-} from '../lib/geminiBrowser.ts';
+} from '../lib/aiClient.ts';
 import type {
   AiAnalysisReport,
   ChartDetectionStatus,
@@ -47,25 +43,6 @@ export function ChartVisionPage() {
   const { language, t, navigate, route, user, isPro, isAdmin } = useApp();
   const isAr = language === 'ar';
   const hasProAccess = Boolean(isPro || isAdmin);
-  const [geminiReady, setGeminiReady] = useState<boolean>(() => hasBrowserGeminiKey());
-  const [keySettingsOpen, setKeySettingsOpen] = useState(false);
-
-  useEffect(() => {
-    const syncKey = () => {
-      const ready = hasBrowserGeminiKey();
-      setGeminiReady(ready);
-      if (ready) {
-        setError(null);
-        setDetectWarning(null);
-      }
-    };
-    window.addEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-    window.addEventListener('storage', syncKey);
-    return () => {
-      window.removeEventListener(GEMINI_KEY_UPDATED_EVENT, syncKey);
-      window.removeEventListener('storage', syncKey);
-    };
-  }, []);
 
   const initialSymbolParam = useMemo(() => {
     const raw = new URLSearchParams(route.split('?')[1] || '').get('symbol') || '';
@@ -167,7 +144,7 @@ export function ChartVisionPage() {
       });
     }
 
-    if (!hasBrowserGeminiKey()) {
+    if (!user) {
       return;
     }
 
@@ -175,13 +152,17 @@ export function ChartVisionPage() {
     setDetecting(true);
     setDetectWarning(null);
     try {
-      const detected = await detectChartMetadataBrowser(base64, imgMime, language);
+      const detected = await detectChartMetadataViaServer({
+        imageBase64: base64,
+        mimeType: imgMime,
+        language,
+      });
       if (seq !== detectSeqRef.current) return;
       if (detected.pair || detected.normalizedTimeframe) {
         applyDetectedMetadata(detected);
       }
     } catch {
-      // Silently rely on filename or live-market auto-selection without blocking notice
+      // Fall back to filename hint or manual confirmation without blocking upload
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -254,7 +235,7 @@ export function ChartVisionPage() {
     try {
       let generated: AiAnalysisReport;
       if (imageBase64) {
-        generated = await runChartVisionAnalysisBrowser({
+        const res = await runChartVisionAnalysisViaServer({
           imageBase64,
           mimeType,
           fileName: uploadedFileName || undefined,
@@ -263,25 +244,35 @@ export function ChartVisionPage() {
           tradingStyle,
           language,
         });
+        generated = res.report;
         if (generated.recognizedChartInfo) {
           applyDetectedMetadata(generated.recognizedChartInfo);
         }
+        if (res.quota) {
+          setQuota(res.quota);
+        } else {
+          setQuota(recordBrowserAiUsage(user.uid, hasProAccess));
+        }
       } else {
-        generated = await runMarketAnalysisBrowser({
-          symbol: confirmedSymbol.trim(),
+        const res = await runMarketAnalysisViaServer({
+          symbol: confirmedSymbol.trim() || undefined,
           timeframe: (confirmedTimeframe || '4h') as Timeframe,
           tradingStyle,
           language,
         });
+        generated = res.report;
         if (!pairManuallyEdited && !confirmedSymbol.trim() && generated.symbol) {
           setConfirmedSymbol(generated.symbol);
           setAutoPairStatus('CONFIRMED');
         }
+        if (res.quota) {
+          setQuota(res.quota);
+        } else {
+          setQuota(recordBrowserAiUsage(user.uid, hasProAccess));
+        }
       }
 
       setReport(generated);
-      const updatedQuota = recordBrowserAiUsage(user.uid, hasProAccess);
-      setQuota(updatedQuota);
 
       try {
         const histKey = `mourtrading_ai_history_v1:${user.uid}`;
@@ -293,7 +284,7 @@ export function ChartVisionPage() {
         // ignore storage limit
       }
     } catch (err) {
-      setError(formatGeminiApiError(err, language));
+      setError(formatAiError(err, language));
     } finally {
       setLoading(false);
     }
@@ -347,18 +338,6 @@ export function ChartVisionPage() {
           </div>
           <button
             type="button"
-            onClick={() => setKeySettingsOpen((prev) => !prev)}
-            className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-              geminiReady
-                ? 'border-white/12 bg-[#0D131F] hover:border-[#D4AF37]/40 text-slate-300'
-                : 'border-[#D4AF37]/50 bg-[#D4AF37]/10 hover:bg-[#D4AF37]/20 text-[#E5C158]'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>{isAr ? 'إعداد المفتاح' : 'Key Settings'}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => navigate('/ai')}
             className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#0D131F] hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#E5C158] flex items-center gap-1.5 cursor-pointer"
           >
@@ -367,19 +346,6 @@ export function ChartVisionPage() {
           </button>
         </div>
       </div>
-
-      <GeminiKeyPanel
-        open={keySettingsOpen}
-        onClose={() => setKeySettingsOpen(false)}
-        onSaved={() => {
-          setGeminiReady(true);
-          setError(null);
-          setDetectWarning(null);
-          if (imageBase64) {
-            void runAutoDetection(imageBase64, mimeType, uploadedFileName);
-          }
-        }}
-      />
 
       <form
         onSubmit={handleAnalyze}

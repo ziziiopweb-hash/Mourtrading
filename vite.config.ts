@@ -2,20 +2,10 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig, loadEnv} from 'vite';
+import {defineConfig} from 'vite';
 
-export default defineConfig(({mode}) => {
-  const env = loadEnv(mode, process.cwd(), '');
-  const viteGeminiKey = (env.VITE_GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '').trim();
-  const plainGeminiKey = (env.GEMINI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
-  const geminiKey = viteGeminiKey || plainGeminiKey;
-
+export default defineConfig(() => {
   return {
-    define: {
-      __MOUR_GEMINI_API_KEY__: JSON.stringify(geminiKey),
-      'import.meta.env.GEMINI_API_KEY': JSON.stringify(plainGeminiKey || geminiKey),
-      'process.env.GEMINI_API_KEY': JSON.stringify(plainGeminiKey || geminiKey),
-    },
     plugins: [
       react(),
       tailwindcss(),

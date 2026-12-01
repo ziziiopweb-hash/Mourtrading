@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { ENV, getMissingGeminiVars, isGeminiConfigured } from '../config/env.ts';
+import { getMissingGeminiVars, getServerGeminiApiKey } from '../config/env.ts';
 import { ServiceNotConfiguredError } from './supabase.ts';
 import { binanceMarket } from './binanceMarket.ts';
 import { summarizeIndicators } from '../../src/lib/indicators.ts';
@@ -11,24 +11,29 @@ import type {
   Timeframe,
 } from '../../src/types/trading.ts';
 
+export type SpotTradingStyle = 'SPOT_SWING' | 'SPOT_SCALP' | 'SPOT_GENERAL';
+
 let aiClient: GoogleGenAI | null = null;
+let aiClientKey = '';
 
 function getAiClient(): GoogleGenAI {
-  if (!isGeminiConfigured()) {
+  const apiKey = getServerGeminiApiKey();
+  if (!apiKey) {
     throw new ServiceNotConfiguredError(
       'Gemini AI service is not configured. Missing environment variable: GEMINI_API_KEY',
       getMissingGeminiVars(),
     );
   }
-  if (!aiClient) {
+  if (!aiClient || aiClientKey !== apiKey) {
     aiClient = new GoogleGenAI({
-      apiKey: ENV.GEMINI_API_KEY,
+      apiKey,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
         },
       },
     });
+    aiClientKey = apiKey;
   }
   return aiClient;
 }
@@ -40,6 +45,7 @@ const analysisResponseSchema = {
     verdict: { type: Type.STRING, enum: ['BUY', 'WAIT', 'AVOID'] },
     overallDirection: { type: Type.STRING },
     trendStrength: { type: Type.STRING },
+    marketStructure: { type: Type.STRING },
     technicalAnalysis: { type: Type.STRING },
     supportLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
     resistanceLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
@@ -61,6 +67,7 @@ const analysisResponseSchema = {
     bullishScenario: { type: Type.STRING },
     bearishScenario: { type: Type.STRING },
     invalidationLevel: { type: Type.NUMBER, nullable: true },
+    invalidationConditions: { type: Type.ARRAY, items: { type: Type.STRING } },
     riskLevel: { type: Type.STRING, enum: ['LOW', 'MEDIUM', 'HIGH'] },
     confidenceScore: { type: Type.NUMBER },
     confidenceExplanation: { type: Type.STRING },
@@ -184,13 +191,74 @@ function sanitizePriceLevels(
   };
 }
 
+const MAJOR_PAIR_POOL = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'] as const;
+
+function getSpotStyleDescription(style: SpotTradingStyle, language: Language): string {
+  if (language === 'ar') {
+    if (style === 'SPOT_SCALP') return 'سبوت لحظي (مضاربة فورية قصيرة المدى)';
+    if (style === 'SPOT_SWING') return 'سبوت سوينغ (تداول فوري متوسط المدى)';
+    return 'سبوت عام (تداول فوري بدون رافعة مالية)';
+  }
+  if (style === 'SPOT_SCALP') return 'Spot Scalp (Short-Term Spot Intraday)';
+  if (style === 'SPOT_SWING') return 'Spot Swing (Multi-Day Spot Structure)';
+  return 'General Spot (No Leverage)';
+}
+
+async function resolveAutoMajorPair(language: Language): Promise<{ symbol: string; reason: string }> {
+  try {
+    const tickers = await binanceMarket.getMarketTickers({ quote: 'USDT', sort: 'volume', limit: 40 });
+    const majors = tickers.filter((t) => (MAJOR_PAIR_POOL as readonly string[]).includes(t.symbol));
+    if (majors.length > 0) {
+      const best = [...majors].sort(
+        (a, b) =>
+          Math.abs(b.priceChangePercent || 0) * 1.6 +
+          Math.log10(Math.max(b.quoteVolume || 1, 1)) * 0.45 -
+          (Math.abs(a.priceChangePercent || 0) * 1.6 +
+            Math.log10(Math.max(a.quoteVolume || 1, 1)) * 0.45),
+      )[0];
+      const pct = `${best.priceChangePercent >= 0 ? '+' : ''}${best.priceChangePercent.toFixed(2)}%`;
+      return {
+        symbol: best.symbol,
+        reason:
+          language === 'ar'
+            ? `تم اختيار ${best.symbol} تلقائياً من السوق الحي كأكثر الأزواج الرئيسية نشاطاً الآن (${pct}).`
+            : `Auto-selected ${best.symbol} from live market as the most active major pair (${pct}).`,
+      };
+    }
+  } catch {
+    // Fallback to BTCUSDT
+  }
+  return {
+    symbol: 'BTCUSDT',
+    reason:
+      language === 'ar'
+        ? 'تم اختيار BTCUSDT تلقائياً كزوج مرجعي رئيسي للسوق الفوري.'
+        : 'Auto-selected BTCUSDT as the primary Spot market benchmark.',
+  };
+}
+
 export async function runMarketAnalysis(params: {
-  symbol: string;
+  symbol?: string;
   timeframe: Timeframe;
+  tradingStyle?: SpotTradingStyle;
   language: Language;
 }): Promise<AiAnalysisReport> {
   const ai = getAiClient();
-  const upperSymbol = params.symbol.trim().toUpperCase();
+  const isAr = params.language === 'ar';
+  const tradingStyle = params.tradingStyle || 'SPOT_SWING';
+  const manualRaw = (params.symbol || '').trim().toUpperCase();
+  let upperSymbol = normalizeDetectedPair(manualRaw);
+  let resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = 'manual';
+  let selectionReason = isAr
+    ? `تم اعتماد الزوج ${upperSymbol} بناءً على اختيارك المباشر.`
+    : `Using ${upperSymbol} from your selection.`;
+
+  if (!upperSymbol) {
+    const auto = await resolveAutoMajorPair(params.language);
+    upperSymbol = auto.symbol;
+    resolutionMethod = 'live_market_auto';
+    selectionReason = auto.reason;
+  }
 
   // Fetch real Binance Spot market data across primary + confirmation timeframes
   const [ticker, candlesPrimary, candlesHtf, orderBook] = await Promise.all([
@@ -217,20 +285,21 @@ export async function runMarketAnalysis(params: {
   }));
 
   const dataTimestamp = new Date().toISOString();
-  const isAr = params.language === 'ar';
 
   const systemInstruction = `You are Mour AI, the quantitative Spot trading analyst for MourTrading.
 CRITICAL RULES:
 1. Never promise guaranteed profits or certainty.
 2. Never fabricate prices, indicator numbers, or order book figures. Only cite values provided in the VERIFIED MARKET DATA payload.
 3. Explicitly separate verified market facts from AI interpretations in the dedicated arrays.
-4. For Spot trading, only recommend BUY with entryZone.justified=true when trend, momentum, and R:R (>= 1.5) justify an entry; otherwise choose WAIT or AVOID.
+4. For Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}), only recommend BUY with entryZone.justified=true when trend, momentum, and R:R (>= 1.5) justify an entry; otherwise choose WAIT or AVOID.
 5. Do not present confidenceScore (0-100) as a statistically validated probability — explain in confidenceExplanation that it is an analytical confluence heuristic.
-6. Output all prose fields in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
+6. Include explicit marketStructure and invalidationConditions.
+7. Output all prose fields in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
 
   const promptPayload = {
     pair: upperSymbol,
     baseAsset: ticker.baseAsset,
+    tradingStyle: getSpotStyleDescription(tradingStyle, params.language),
     verifiedSpotPrice: ticker.lastPrice,
     change24hPercent: ticker.priceChangePercent,
     high24h: ticker.highPrice,
@@ -280,6 +349,8 @@ CRITICAL RULES:
     dataTimestamp,
     overallDirection: String(parsed.overallDirection || primarySummary.trendDirection),
     trendStrength: String(parsed.trendStrength || primarySummary.trendStrength),
+    marketStructure: String(parsed.marketStructure || primarySummary.marketStructure),
+    tradingStyle,
     technicalAnalysis: String(parsed.technicalAnalysis || ''),
     supportLevels: sanitized.supportLevels,
     resistanceLevels: sanitized.resistanceLevels,
@@ -294,6 +365,9 @@ CRITICAL RULES:
     bullishScenario: String(parsed.bullishScenario || ''),
     bearishScenario: String(parsed.bearishScenario || ''),
     invalidationLevel: sanitized.invalidationLevel,
+    invalidationConditions: Array.isArray(parsed.invalidationConditions)
+      ? parsed.invalidationConditions.map(String)
+      : [],
     riskLevel: (parsed.riskLevel as 'LOW' | 'MEDIUM' | 'HIGH') || 'MEDIUM',
     confidenceScore: sanitized.confidenceScore,
     confidenceExplanation: String(parsed.confidenceExplanation || ''),
@@ -303,6 +377,9 @@ CRITICAL RULES:
     limitationsAndUncertainty: String(parsed.limitationsAndUncertainty || ''),
     verifiedMarketFacts: Array.isArray(parsed.verifiedMarketFacts) ? parsed.verifiedMarketFacts.map(String) : [],
     aiInterpretations: Array.isArray(parsed.aiInterpretations) ? parsed.aiInterpretations.map(String) : [],
+    symbolResolutionMethod: resolutionMethod,
+    symbolSelectionReason: selectionReason,
+    analysisEngine: 'gemini_ai',
     createdAt: new Date().toISOString(),
   };
 }
@@ -507,12 +584,15 @@ export async function detectChartMetadataFromImage(params: {
 export async function runChartVisionAnalysis(params: {
   imageBase64: string;
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  fileName?: string;
   confirmedSymbol?: string;
   confirmedTimeframe?: Timeframe;
+  tradingStyle?: SpotTradingStyle;
   language: Language;
 }): Promise<AiAnalysisReport> {
   const ai = getAiClient();
   const isAr = params.language === 'ar';
+  const tradingStyle = params.tradingStyle || 'SPOT_SWING';
 
   // Step 1: Detect coin, pair, and timeframe strictly from the uploaded screenshot
   const rec = await detectChartMetadataFromImage({
@@ -523,6 +603,23 @@ export async function runChartVisionAnalysis(params: {
 
   const userConfirmedPair = normalizeDetectedPair(params.confirmedSymbol);
   const resolvedPair = userConfirmedPair || rec.pair;
+  const resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = userConfirmedPair
+    ? 'manual'
+    : rec.pair
+      ? 'image_ocr'
+      : 'live_market_auto';
+  const selectionReason = userConfirmedPair
+    ? isAr
+      ? `تم اعتماد الزوج ${userConfirmedPair} بناءً على اختيارك المباشر.`
+      : `Using ${userConfirmedPair} from your confirmation.`
+    : rec.pair
+      ? isAr
+        ? `تم استخراج الزوج ${rec.pair} تلقائياً من صورة الشارت.`
+        : `Extracted ${rec.pair} automatically from the chart image.`
+      : isAr
+        ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
+        : 'Visual chart structure analysis.';
+
   const userConfirmedTf =
     params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
       ? params.confirmedTimeframe
@@ -546,7 +643,7 @@ export async function runChartVisionAnalysis(params: {
       : null;
 
   const dataTimestamp = new Date().toISOString();
-  const promptText = `Analyze the uploaded chart image together with ${
+  const promptText = `Analyze the uploaded chart image for Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}) together with ${
     ticker && summary
       ? `VERIFIED LIVE BINANCE DATA: ${JSON.stringify({
           pair: resolvedPair,
@@ -564,6 +661,7 @@ Pair detection status: ${rec.pairStatus} (${rec.pair || 'NOT_VISIBLE'}).
 Timeframe detection status: ${rec.timeframeStatus} (${rec.timeframe || 'NOT_VISIBLE'}).
 Since live market verification is unavailable or the symbol/timeframe is not clearly visible, DO NOT guess or fabricate missing symbols, timeframes, or unverified exact numbers. Base your entire technical analysis strictly on the visible candlestick structure, trend, chart patterns, visible support/resistance zones, and momentum shown in the image, and set verdict to WAIT or AVOID.`
   }
+Include explicit marketStructure and invalidationConditions.
 Respond in ${isAr ? 'Arabic' : 'English'}.`;
 
   const reportRes = await ai.models.generateContent({
@@ -635,6 +733,8 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     dataTimestamp,
     overallDirection: String(parsed.overallDirection || 'NEUTRAL'),
     trendStrength: String(parsed.trendStrength || 'UNCERTAIN'),
+    marketStructure: String(parsed.marketStructure || summary?.marketStructure || ''),
+    tradingStyle,
     technicalAnalysis: String(parsed.technicalAnalysis || rec.visualObservations || ''),
     supportLevels: sanitized.supportLevels,
     resistanceLevels: sanitized.resistanceLevels,
@@ -649,6 +749,9 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     bullishScenario: String(parsed.bullishScenario || ''),
     bearishScenario: String(parsed.bearishScenario || ''),
     invalidationLevel: sanitized.invalidationLevel,
+    invalidationConditions: Array.isArray(parsed.invalidationConditions)
+      ? parsed.invalidationConditions.map(String)
+      : [],
     riskLevel: (parsed.riskLevel as 'LOW' | 'MEDIUM' | 'HIGH') || 'HIGH',
     confidenceScore: sanitized.confidenceScore,
     confidenceExplanation: String(parsed.confidenceExplanation || ''),
@@ -669,6 +772,9 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
       confidence: rec.confidence,
       visualObservations: rec.visualObservations,
     },
+    symbolResolutionMethod: resolutionMethod,
+    symbolSelectionReason: selectionReason,
+    analysisEngine: 'gemini_ai',
     createdAt: new Date().toISOString(),
   };
 }
