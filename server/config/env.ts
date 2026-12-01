@@ -7,7 +7,6 @@ const DEFAULT_PROJECT_URL = 'https://szmpxygiitcxuhgmjtiv.supabase.co';
 export function getServerGeminiApiKey(): string {
   return (
     process.env.GEMINI_API_KEY ||
-    process.env.VITE_GEMINI_API_KEY ||
     process.env.GOOGLE_GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
     process.env.API_KEY ||

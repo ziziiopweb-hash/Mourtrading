@@ -68,6 +68,7 @@ export function configurePublicSupabaseClient(
 export function getPublicSupabaseConfigState() {
   return {
     url: currentUrl,
+    publishableKey: currentKey,
     hasPublishableKey: Boolean(currentKey),
   };
 }

@@ -38,6 +38,80 @@ function getAiClient(): GoogleGenAI {
   return aiClient;
 }
 
+const RESILIENT_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+] as const;
+
+function isNonRetryableKeyError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('not configured')
+  );
+}
+
+function isTransientOrModelError(err: unknown): boolean {
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('not_found')
+  );
+}
+
+async function generateContentResilient(
+  ai: GoogleGenAI,
+  request: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
+) {
+  let lastError: unknown;
+  for (const model of RESILIENT_MODELS) {
+    try {
+      return await ai.models.generateContent({
+        ...request,
+        model,
+      });
+    } catch (err) {
+      lastError = err;
+      if (isNonRetryableKeyError(err) || !isTransientOrModelError(err)) {
+        throw err;
+      }
+      // Retry once quickly on same primary model if 503 high demand
+      if (model === 'gemini-4-hydrogen') {
+        await new Promise((r) => setTimeout(r, 650));
+        try {
+          return await ai.models.generateContent({
+            ...request,
+            model,
+          });
+        } catch (retryErr) {
+          lastError = retryErr;
+          if (isNonRetryableKeyError(retryErr) || !isTransientOrModelError(retryErr)) {
+            throw retryErr;
+          }
+        }
+      }
+      // Fall back to next healthy Gemini model
+      console.warn(`[MourAI] Model ${model} unavailable (${err instanceof Error ? err.message.slice(0, 120) : 'error'}), trying fallback...`);
+    }
+  }
+  throw lastError;
+}
+
 const analysisResponseSchema = {
   type: Type.OBJECT,
   properties: {
@@ -445,8 +519,7 @@ CRITICAL RULES:
     last20Candles: recentCandles,
   };
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateContentResilient(ai, {
     contents: `Analyze this verified Spot market dataset and return the structured JSON trading report:\n${JSON.stringify(promptPayload)}`,
     config: {
       systemInstruction,
@@ -639,8 +712,7 @@ export async function detectChartMetadataFromImage(params: {
     ],
   };
 
-  const recognizeRes = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const recognizeRes = await generateContentResilient(ai, {
     contents: {
       parts: [
         {
@@ -737,14 +809,32 @@ export async function runChartVisionAnalysis(params: {
   const isAr = params.language === 'ar';
   const tradingStyle = params.tradingStyle || 'SPOT_SWING';
 
-  // Step 1: Detect chart readability, coin, pair, and timeframe strictly from screenshot
-  const rec = await detectChartMetadataFromImage({
-    imageBase64: params.imageBase64,
-    mimeType: params.mimeType,
-    language: params.language,
-  });
-
   const userConfirmedPair = normalizeDetectedPair(params.confirmedSymbol);
+  const userConfirmedTf =
+    params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
+      ? params.confirmedTimeframe
+      : '';
+
+  // Step 1: Skip extra metadata OCR round-trip when user already confirmed both pair and timeframe
+  const rec =
+    userConfirmedPair && userConfirmedTf
+      ? {
+          coin: userConfirmedPair.replace(/USDT$/, ''),
+          pair: userConfirmedPair,
+          pairStatus: 'CONFIRMED' as const,
+          timeframe: userConfirmedTf === '1d' ? '1D' : userConfirmedTf === '1w' ? '1W' : userConfirmedTf,
+          normalizedTimeframe: userConfirmedTf,
+          timeframeStatus: 'CONFIRMED' as const,
+          confidence: 'HIGH' as const,
+          isReadableChart: true,
+          visualObservations: '',
+        }
+      : await detectChartMetadataFromImage({
+          imageBase64: params.imageBase64,
+          mimeType: params.mimeType,
+          language: params.language,
+        });
+
   const fileNamePair = !userConfirmedPair && !rec.pair ? extractSymbolFromFileNameHint(params.fileName) : '';
   const resolvedPair = userConfirmedPair || rec.pair || fileNamePair;
   const resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = userConfirmedPair
@@ -771,10 +861,6 @@ export async function runChartVisionAnalysis(params: {
           ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
           : 'Visual chart structure analysis.';
 
-  const userConfirmedTf =
-    params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
-      ? params.confirmedTimeframe
-      : '';
   const resolvedTf: Timeframe = userConfirmedTf || (rec.normalizedTimeframe || '1h');
 
   const needsUserConfirmation =
@@ -836,8 +922,7 @@ Only cite price levels (Entry Zone, SL, TP1/TP2/TP3, Support, Resistance) if num
 
 Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
 
-  const reportRes = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const reportRes = await generateContentResilient(ai, {
     contents: {
       parts: [
         {

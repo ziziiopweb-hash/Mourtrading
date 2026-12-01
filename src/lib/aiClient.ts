@@ -1,4 +1,5 @@
 import { ApiError, apiFetch } from './api.ts';
+import { getPublicSupabaseConfigState } from './supabase.ts';
 import type {
   AiAnalysisReport,
   ChartRecognizedInfo,
@@ -276,6 +277,42 @@ export async function detectChartMetadataViaServer(params: {
   return res.detected;
 }
 
+async function invokeSupabaseAnalyzeFallback(
+  payload: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota } | null> {
+  const cfg = getPublicSupabaseConfigState();
+  if (!cfg.url || !cfg.publishableKey) return null;
+
+  const edgeUrl = `${cfg.url.replace(/\/+$/, '')}/functions/v1/analyze-chart`;
+  try {
+    const res = await fetch(edgeUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: cfg.publishableKey,
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { report?: AiAnalysisReport; quota?: BrowserAiQuota };
+    return json?.report ? { report: json.report, quota: json.quota } : null;
+  } catch {
+    return null;
+  }
+}
+
+function shouldTryEdgeFallback(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  return (
+    err.code === 'SERVICE_NOT_CONFIGURED' ||
+    err.code === 'ENDPOINT_UNAVAILABLE' ||
+    err.code === 'ENDPOINT_NOT_FOUND' ||
+    err.status === 404
+  );
+}
+
 export async function runChartVisionAnalysisViaServer(params: {
   imageBase64: string;
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
@@ -286,21 +323,31 @@ export async function runChartVisionAnalysisViaServer(params: {
   language: Language;
   signal?: AbortSignal;
 }): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
-  return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze-image', {
-    method: 'POST',
-    body: JSON.stringify({
-      imageBase64: params.imageBase64,
-      mimeType: params.mimeType,
-      fileName: params.fileName || undefined,
-      confirmedSymbol: params.confirmedSymbol || undefined,
-      confirmedTimeframe: params.confirmedTimeframe || undefined,
-      tradingStyle: params.tradingStyle,
-      language: params.language,
-    }),
-    timeoutMs: 55_000,
-    retries: 1,
-    signal: params.signal,
-  });
+  const payload = {
+    imageBase64: params.imageBase64,
+    mimeType: params.mimeType,
+    fileName: params.fileName || undefined,
+    confirmedSymbol: params.confirmedSymbol || undefined,
+    confirmedTimeframe: params.confirmedTimeframe || undefined,
+    tradingStyle: params.tradingStyle,
+    language: params.language,
+  };
+
+  try {
+    return await apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze-image', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 55_000,
+      retries: 1,
+      signal: params.signal,
+    });
+  } catch (err) {
+    if (shouldTryEdgeFallback(err)) {
+      const edgeResult = await invokeSupabaseAnalyzeFallback(payload, params.signal);
+      if (edgeResult) return edgeResult;
+    }
+    throw err;
+  }
 }
 
 export async function runMarketAnalysisViaServer(params: {
@@ -310,16 +357,26 @@ export async function runMarketAnalysisViaServer(params: {
   language: Language;
   signal?: AbortSignal;
 }): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
-  return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze', {
-    method: 'POST',
-    body: JSON.stringify({
-      symbol: params.symbol?.trim() || undefined,
-      timeframe: params.timeframe,
-      tradingStyle: params.tradingStyle,
-      language: params.language,
-    }),
-    timeoutMs: 45_000,
-    retries: 1,
-    signal: params.signal,
-  });
+  const payload = {
+    symbol: params.symbol?.trim() || undefined,
+    timeframe: params.timeframe,
+    tradingStyle: params.tradingStyle,
+    language: params.language,
+  };
+
+  try {
+    return await apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      timeoutMs: 45_000,
+      retries: 1,
+      signal: params.signal,
+    });
+  } catch (err) {
+    if (shouldTryEdgeFallback(err)) {
+      const edgeResult = await invokeSupabaseAnalyzeFallback(payload, params.signal);
+      if (edgeResult) return edgeResult;
+    }
+    throw err;
+  }
 }

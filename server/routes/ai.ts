@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
+  ENV,
   isClerkConfigured,
   isGeminiConfigured,
 } from '../config/env.ts';
@@ -131,15 +132,42 @@ function validateImagePayload(
   return { ok: true, base64: cleaned };
 }
 
+async function trySupabaseEdgeAnalyze(payload: Record<string, unknown>): Promise<AiAnalysisReport | null> {
+  if (!ENV.SUPABASE_URL || !ENV.SUPABASE_PUBLISHABLE_KEY) return null;
+  const edgeUrl = `${ENV.SUPABASE_URL.replace(/\/+$/, '')}/functions/v1/analyze-chart`;
+  try {
+    const res = await fetch(edgeUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: ENV.SUPABASE_PUBLISHABLE_KEY,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { report?: AiAnalysisReport };
+    return data?.report || null;
+  } catch {
+    return null;
+  }
+}
+
 function classifyGeminiFailure(err: unknown): { status: number; code: string; error: string } {
   const msg = err instanceof Error ? err.message : String(err || '');
   const lower = msg.toLowerCase();
 
-  if (lower.includes('not configured') || lower.includes('api key') || lower.includes('api_key') || lower.includes('401') || lower.includes('403')) {
+  if (
+    lower.includes('not configured') ||
+    lower.includes('missing environment variable') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key')
+  ) {
     return {
       status: 503,
       code: 'SERVICE_NOT_CONFIGURED',
-      error: 'AI analysis service requires valid server configuration.',
+      error: 'AI analysis service requires valid GEMINI_API_KEY configuration.',
     };
   }
   if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
@@ -147,6 +175,13 @@ function classifyGeminiFailure(err: unknown): { status: number; code: string; er
       status: 429,
       code: 'AI_RATE_LIMITED',
       error: 'AI engine is temporarily busy. Please try again shortly.',
+    };
+  }
+  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
+    return {
+      status: 503,
+      code: 'AI_PROVIDER_ERROR',
+      error: 'AI model is temporarily under high load. Please retry.',
     };
   }
   if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('econnreset') || lower.includes('abort')) {
@@ -232,21 +267,26 @@ router.get('/history', requireAuth, async (req, res) => {
 });
 
 router.post('/analyze', aiAuthMiddleware, aiLimiter, async (req, res) => {
-  if (!isGeminiConfigured()) {
-    console.error('[AI /analyze] GEMINI_API_KEY is not configured in server environment.');
-    res.status(503).json({
-      error: 'AI analysis service is not configured on the server.',
-      code: 'SERVICE_NOT_CONFIGURED',
-      missingVars: ['GEMINI_API_KEY'],
-    });
-    return;
-  }
-
   const parsed = marketAnalyzeSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
       error: 'Invalid market analysis parameters.',
       code: 'INVALID_REQUEST',
+    });
+    return;
+  }
+
+  if (!isGeminiConfigured()) {
+    const edgeReport = await trySupabaseEdgeAnalyze(parsed.data);
+    if (edgeReport) {
+      res.json({ report: edgeReport });
+      return;
+    }
+    console.error('[AI /analyze] GEMINI_API_KEY is not configured in server environment.');
+    res.status(503).json({
+      error: 'AI analysis service is not configured on the server.',
+      code: 'SERVICE_NOT_CONFIGURED',
+      missingVars: ['GEMINI_API_KEY'],
     });
     return;
   }
@@ -356,16 +396,6 @@ router.post('/detect-chart', aiAuthMiddleware, aiLimiter, async (req, res) => {
 });
 
 router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
-  if (!isGeminiConfigured()) {
-    console.error('[AI /analyze-image] GEMINI_API_KEY is not configured.');
-    res.status(503).json({
-      error: 'AI analysis service is not configured on the server.',
-      code: 'SERVICE_NOT_CONFIGURED',
-      missingVars: ['GEMINI_API_KEY'],
-    });
-    return;
-  }
-
   const parsed = visionAnalyzeSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({
@@ -378,6 +408,24 @@ router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
   const imgCheck = validateImagePayload(parsed.data.imageBase64, parsed.data.mimeType);
   if (imgCheck.ok === false) {
     res.status(imgCheck.status).json({ error: imgCheck.error, code: imgCheck.code });
+    return;
+  }
+
+  if (!isGeminiConfigured()) {
+    const edgeReport = await trySupabaseEdgeAnalyze({
+      ...parsed.data,
+      imageBase64: imgCheck.base64,
+    });
+    if (edgeReport) {
+      res.json({ report: edgeReport });
+      return;
+    }
+    console.error('[AI /analyze-image] GEMINI_API_KEY is not configured.');
+    res.status(503).json({
+      error: 'AI analysis service is not configured on the server.',
+      code: 'SERVICE_NOT_CONFIGURED',
+      missingVars: ['GEMINI_API_KEY'],
+    });
     return;
   }
 
