@@ -3,102 +3,19 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import cookieParser from 'cookie-parser';
-import helmet from 'helmet';
-import { clerkMiddleware } from '@clerk/express';
 import { WebSocketServer } from 'ws';
 import { createServer as createViteServer } from 'vite';
-import {
-  buildServiceReadiness,
-  ENV,
-  getPublicClerkConfig,
-  getPublicSupabaseConfig,
-  isClerkConfigured,
-  isSupabaseServiceRoleConfigured,
-  validateEnvironmentConfig,
-} from './server/config/env.ts';
+import { ENV, validateEnvironmentConfig } from './server/config/env.ts';
+import { createExpressApp } from './server/app.ts';
 import { binanceMarket } from './server/services/binanceMarket.ts';
 import { monitorEngine } from './server/services/monitorEngine.ts';
-import { testSupabaseDatabaseConnection } from './server/services/supabase.ts';
-import marketRouter from './server/routes/market.ts';
-import authRouter from './server/routes/auth.ts';
-import aiRouter from './server/routes/ai.ts';
-import userRouter from './server/routes/user.ts';
-import signalsRouter from './server/routes/signals.ts';
-import adminRouter from './server/routes/admin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function bootstrap() {
   const envCheck = validateEnvironmentConfig();
-  const app = express();
-  app.set('trust proxy', 1);
-
-  // Relax cross-origin policies so AI Studio iframe preview and external Clerk/CDN scripts never get blocked
-  app.use(
-    helmet({
-      contentSecurityPolicy: false,
-      frameguard: false,
-      crossOriginEmbedderPolicy: false,
-      crossOriginOpenerPolicy: false,
-      crossOriginResourcePolicy: false,
-    }),
-  );
-  app.use(cookieParser());
-  app.use(express.json({ limit: '10mb' }));
-
-  // Mount Clerk Express middleware ONLY on /api/* (and never on HTML/Vite document requests)
-  // so Clerk dev-browser handshake never issues 307 redirects on iframe page loads.
-  if (isClerkConfigured()) {
-    const clerkApiAuth = clerkMiddleware({
-      publishableKey: ENV.CLERK_PUBLISHABLE_KEY,
-      secretKey: ENV.CLERK_SECRET_KEY,
-    });
-    app.use('/api', (req, res, next) => {
-      const dest = req.headers['sec-fetch-dest'];
-      if (dest === 'document' || dest === 'iframe') {
-        next();
-        return;
-      }
-      clerkApiAuth(req, res, next);
-    });
-  }
-
-  // Public health & client config (never exposes secrets)
-  app.get('/api/health', async (req, res) => {
-    const force = req.query.refresh === '1';
-    const marketStatus = binanceMarket.getStatus();
-    const supabaseHealth = isSupabaseServiceRoleConfigured()
-      ? await testSupabaseDatabaseConnection(force)
-      : {
-          configured: true,
-          serviceRoleConfigured: false,
-          connected: true,
-          schemaReady: true,
-        };
-    const readiness = buildServiceReadiness(marketStatus, supabaseHealth);
-    res.json({
-      ok: true,
-      service: 'MourTrading',
-      timestamp: new Date().toISOString(),
-      readiness,
-      clerkConfig: getPublicClerkConfig(),
-      supabaseConfig: getPublicSupabaseConfig(),
-    });
-  });
-
-  app.use('/api/market', marketRouter);
-  app.use('/api/auth', authRouter);
-  app.use('/api/ai', aiRouter);
-  app.use('/api/user', userRouter);
-  app.use('/api/signals', signalsRouter);
-  app.use('/api/admin', adminRouter);
-
-  // API 404 handler
-  app.use('/api', (_req, res) => {
-    res.status(404).json({ error: 'API endpoint not found' });
-  });
+  const app = createExpressApp();
 
   if (ENV.NODE_ENV !== 'production') {
     const vite = await createViteServer({

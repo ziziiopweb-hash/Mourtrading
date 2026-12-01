@@ -1,11 +1,13 @@
 import React from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowDownRight,
   ArrowUpRight,
   CheckCircle2,
   Clock,
   Crown,
+  Layers,
   Lock,
   ShieldAlert,
   TrendingUp,
@@ -17,6 +19,58 @@ import type { AiAnalysisReport } from '../types/trading.ts';
 export function AiReportView({ report }: { report: AiAnalysisReport }) {
   const { language, navigate, isPro } = useApp();
   const isAr = language === 'ar';
+
+  const marketDirection: 'LONG' | 'SHORT' | 'WAIT' =
+    report.marketDirection ||
+    (report.verdict === 'BUY' ? 'LONG' : 'WAIT');
+
+  const trendDirection: 'BULLISH' | 'BEARISH' | 'SIDEWAYS' = (() => {
+    if (report.trendDirection) return report.trendDirection;
+    const d = (report.overallDirection || '').toUpperCase();
+    if (d.includes('BULL') || d.includes('صاعد') || d.includes('UP')) return 'BULLISH';
+    if (d.includes('BEAR') || d.includes('هابط') || d.includes('DOWN')) return 'BEARISH';
+    return 'SIDEWAYS';
+  })();
+
+  const directionStyles =
+    marketDirection === 'LONG'
+      ? 'bg-[#10B981]/15 border-[#10B981]/45 text-[#10B981]'
+      : marketDirection === 'SHORT'
+        ? 'bg-[#EF4444]/15 border-[#EF4444]/45 text-[#EF4444]'
+        : 'bg-[#D4AF37]/15 border-[#D4AF37]/45 text-[#E5C158]';
+
+  const trendStyles =
+    trendDirection === 'BULLISH'
+      ? 'bg-[#10B981]/12 border-[#10B981]/35 text-[#10B981]'
+      : trendDirection === 'BEARISH'
+        ? 'bg-[#EF4444]/12 border-[#EF4444]/35 text-[#EF4444]'
+        : 'bg-white/8 border-white/15 text-slate-300';
+
+  const trendLabel =
+    trendDirection === 'BULLISH'
+      ? isAr
+        ? 'BULLISH · صاعد'
+        : 'BULLISH'
+      : trendDirection === 'BEARISH'
+        ? isAr
+          ? 'BEARISH · هابط'
+          : 'BEARISH'
+        : isAr
+          ? 'SIDEWAYS · عرضي'
+          : 'SIDEWAYS';
+
+  const directionLabel =
+    marketDirection === 'LONG'
+      ? isAr
+        ? 'LONG · شراء صاعد'
+        : 'LONG'
+      : marketDirection === 'SHORT'
+        ? isAr
+          ? 'SHORT · ضغط هابط'
+          : 'SHORT'
+        : isAr
+          ? 'WAIT · انتظار'
+          : 'WAIT';
 
   const verdictStyles =
     report.verdict === 'BUY'
@@ -32,8 +86,8 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         : 'BUY — Justified Spot Setup'
       : report.verdict === 'AVOID'
         ? isAr
-          ? 'AVOID — يُنصح بتجنب الصفقة حالياً'
-          : 'AVOID — Unfavorable Risk Profile'
+          ? 'AVOID — تجنب الشراء الفوري حالياً'
+          : 'AVOID — Unfavorable Spot Risk'
         : isAr
           ? 'WAIT — انتظار تأكيد إضافي'
           : 'WAIT — Await Confirmation';
@@ -96,10 +150,38 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
   })();
 
   const isDirectEngine = report.analysisEngine === 'direct_technical';
+  const hasSmcSection = Boolean(
+    report.marketStructure ||
+      (report.liquidityZones && report.liquidityZones.length > 0) ||
+      (report.liquiditySweeps && report.liquiditySweeps.length > 0) ||
+      (report.orderBlocks && report.orderBlocks.length > 0) ||
+      (report.fairValueGaps && report.fairValueGaps.length > 0) ||
+      (report.indicatorReadings && report.indicatorReadings.length > 0),
+  );
 
   return (
     <div className="space-y-6">
-      {/* Header Verdict Banner */}
+      {/* Insufficient Visual Quality Banner */}
+      {report.insufficientVisualData && (
+        <div className="p-4 sm:p-5 rounded-xl bg-amber-500/10 border border-amber-400/40 flex items-start gap-3 text-xs sm:text-sm text-amber-200">
+          <AlertCircle className="w-5 h-5 shrink-0 text-[#E5C158] mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold text-[#F8FAFC]">
+              {isAr
+                ? 'لقطة الشارت لا توفر تفاصيل كافية لإشارة دقيقة'
+                : 'Screenshot Does Not Provide Enough Detail for a Reliable Setup'}
+            </div>
+            <p className="text-amber-200/90 leading-relaxed">
+              {report.imageQualityNote ||
+                (isAr
+                  ? 'الصورة غير واضحة بما يكفي لقراءة الشموع أو المستويات السعرية. يرجى رفع لقطة شاشة أعلى دقة تُظهر الشموع ومحور الأسعار بوضوح.'
+                  : 'Please upload a higher-resolution chart screenshot that clearly shows candlesticks and the price scale.')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Header Verdict & Direction Banner */}
       <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-4">
         {(report.analysisEngine || report.symbolSelectionReason) && (
           <div className="rounded-xl bg-[#070A0F]/80 border border-white/10 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -175,8 +257,8 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         )}
 
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs text-slate-400">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
               <span className="font-mono-num text-[#D4AF37] font-semibold">
                 {report.symbol === 'UNKNOWN'
                   ? isAr
@@ -207,7 +289,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
                   : 'Visual Chart Analysis (Pair not clearly visible)'
                 : `${report.coinName} (${report.symbol})`}
             </h2>
-            <div className="flex flex-wrap items-center gap-4 text-sm text-slate-300 pt-1">
+            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-300 pt-1">
               <span>
                 {isAr ? 'السعر الموثق:' : 'Verified Price:'}{' '}
                 <strong className="font-mono-num text-[#F8FAFC]">
@@ -216,7 +298,10 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
               </span>
               <span aria-hidden="true" className="text-slate-600">|</span>
               <span>
-                {isAr ? 'الاتجاه العام:' : 'Direction:'} <strong>{report.overallDirection}</strong>
+                {isAr ? 'الاتجاه العام:' : 'Trend:'}{' '}
+                <span className={`inline-flex px-2 py-0.5 rounded-md border text-xs font-bold font-mono-num ${trendStyles}`}>
+                  {trendLabel}
+                </span>
               </span>
               <span aria-hidden="true" className="text-slate-600">|</span>
               <span>
@@ -241,22 +326,20 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
                 </>
               )}
             </div>
-            {report.marketStructure && (
-              <div className="text-xs text-slate-300 pt-1">
-                <span className="text-slate-400">
-                  {isAr ? 'بنية السوق (Structure):' : 'Market Structure:'}
-                </span>{' '}
-                <strong className="text-[#F8FAFC]">{report.marketStructure}</strong>
-              </div>
-            )}
           </div>
 
-          <div className={`px-4 py-2.5 rounded-lg border text-sm font-bold whitespace-nowrap ${verdictStyles}`}>
-            {verdictText}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className={`px-3.5 py-2 rounded-lg border text-xs font-extrabold font-mono-num whitespace-nowrap ${directionStyles}`}>
+              {isAr ? 'القرار الفني: ' : 'Direction: '}
+              {directionLabel}
+            </div>
+            <div className={`px-3.5 py-2 rounded-lg border text-xs font-bold whitespace-nowrap ${verdictStyles}`}>
+              {verdictText}
+            </div>
           </div>
         </div>
 
-        {report.needsUserConfirmation && (
+        {report.needsUserConfirmation && !report.insufficientVisualData && (
           <div className="bg-[#D4AF37]/10 border border-[#D4AF37]/30 rounded-lg p-3 text-xs text-[#E5C158] flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
@@ -271,7 +354,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
       {/* Key Trade Levels Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-[#0D131F] border border-white/10 rounded-xl p-3.5">
-          <div className="text-xs text-slate-400 mb-1">{isAr ? 'منطقة الدخول' : 'Entry Zone'}</div>
+          <div className="text-xs text-slate-400 mb-1">{isAr ? 'سعر / منطقة الدخول' : 'Entry Zone'}</div>
           <div className="font-mono-num text-sm font-semibold text-[#F8FAFC]">
             {report.entryZone.justified && report.entryZone.low && report.entryZone.high
               ? `${formatPrice(report.entryZone.low)} – ${formatPrice(report.entryZone.high)}`
@@ -318,7 +401,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         </div>
 
         <div className="bg-[#0D131F] border border-white/10 rounded-xl p-3.5">
-          <div className="text-xs text-slate-400 mb-1">{isAr ? 'وقف الخسارة' : 'Stop Loss'}</div>
+          <div className="text-xs text-slate-400 mb-1">{isAr ? 'وقف الخسارة (SL)' : 'Stop Loss (SL)'}</div>
           <div className="font-mono-num text-sm font-semibold text-[#EF4444]">
             {report.stopLoss ? formatPrice(report.stopLoss) : '—'}
           </div>
@@ -359,16 +442,107 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         </div>
       </div>
 
+      {/* Market Structure (BOS / CHoCH / MSS), Liquidity, Order Blocks, FVG & Indicators */}
+      {hasSmcSection && (
+        <div className="bg-[#0D131F] border border-[#D4AF37]/25 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
+            <h3 className="text-base font-semibold text-[#F8FAFC] flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#D4AF37]" />
+              <span>
+                {isAr
+                  ? 'بنية السوق، السيولة، مناطق العرض والطلب، والمؤشرات'
+                  : 'Market Structure, Liquidity, Order Blocks, FVG & Indicators'}
+              </span>
+            </h3>
+            <span className="text-[11px] font-mono-num text-[#E5C158] font-semibold">
+              {isAr ? `مستوى الثقة: ${report.confidenceScore}/100` : `Confidence: ${report.confidenceScore}/100`}
+            </span>
+          </div>
+
+          {report.marketStructure && (
+            <div className="p-3.5 rounded-xl bg-[#070A0F] border border-white/8 text-xs sm:text-sm text-slate-200 leading-relaxed">
+              <span className="text-[#D4AF37] font-semibold">
+                {isAr ? 'بنية السوق (BOS / CHoCH / MSS): ' : 'Market Structure (BOS / CHoCH / MSS): '}
+              </span>
+              <span>{report.marketStructure}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+            {((report.liquidityZones && report.liquidityZones.length > 0) ||
+              (report.liquiditySweeps && report.liquiditySweeps.length > 0)) && (
+              <div className="p-3.5 rounded-xl bg-[#070A0F] border border-white/8 space-y-2">
+                <div className="font-semibold text-[#E5C158]">
+                  {isAr ? 'مناطق وسحب السيولة (Liquidity)' : 'Liquidity Zones & Sweeps'}
+                </div>
+                <ul className="space-y-1 text-slate-300 list-disc list-inside">
+                  {(report.liquidityZones || []).map((z, idx) => (
+                    <li key={`lz-${idx}`}>{z}</li>
+                  ))}
+                  {(report.liquiditySweeps || []).map((s, idx) => (
+                    <li key={`ls-${idx}`} className="text-amber-200">{s}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {((report.orderBlocks && report.orderBlocks.length > 0) ||
+              (report.fairValueGaps && report.fairValueGaps.length > 0)) && (
+              <div className="p-3.5 rounded-xl bg-[#070A0F] border border-white/8 space-y-2">
+                <div className="font-semibold text-[#10B981]">
+                  {isAr ? 'كتل الأوامر وفجوات القيمة العادلة (OB / FVG)' : 'Order Blocks & Fair Value Gaps'}
+                </div>
+                <ul className="space-y-1 text-slate-300 list-disc list-inside">
+                  {(report.orderBlocks || []).map((ob, idx) => (
+                    <li key={`ob-${idx}`}>{ob}</li>
+                  ))}
+                  {(report.fairValueGaps || []).map((fvg, idx) => (
+                    <li key={`fvg-${idx}`} className="text-slate-200">{fvg}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {report.indicatorReadings && report.indicatorReadings.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-[#070A0F] border border-white/8 space-y-2">
+                <div className="font-semibold text-sky-300 flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'قراءة المؤشرات المرصودة' : 'Observed Indicators (RSI / MACD / MA)'}</span>
+                </div>
+                <ul className="space-y-1 text-slate-300 list-disc list-inside">
+                  {report.indicatorReadings.map((ind, idx) => (
+                    <li key={`ind-${idx}`}>{ind}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Technical Analysis & Support / Resistance */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <div className="lg:col-span-2 bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-4">
           <h3 className="text-base font-semibold text-[#F8FAFC] flex items-center gap-2">
             <TrendingUp className="w-4 h-4 text-[#D4AF37]" />
-            {isAr ? 'التحليل الفني المفصل' : 'Detailed Technical Analysis'}
+            {isAr ? 'التحليل الفني المفصل والأسباب الفنية' : 'Detailed Technical Analysis & Reasons'}
           </h3>
           <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-line">
             {report.technicalAnalysis}
           </p>
+
+          {report.technicalReasons && report.technicalReasons.length > 0 && (
+            <div className="pt-2 border-t border-white/8 space-y-1.5">
+              <div className="text-xs font-semibold text-[#E5C158]">
+                {isAr ? 'الأسباب الفنية الرئيسية:' : 'Core Technical Reasons:'}
+              </div>
+              <ul className="space-y-1 text-xs text-slate-300 list-disc list-inside">
+                {report.technicalReasons.map((reason, idx) => (
+                  <li key={idx}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {report.entryZone.note && (
             <div className="text-xs text-slate-400 pt-2 border-t border-white/8">
@@ -514,7 +688,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
           <h4 className="text-sm font-semibold text-[#F8FAFC]">
-            {isAr ? 'الأسباب الداعمة للصفقة' : 'Reasons Supporting Trade'}
+            {isAr ? 'الأسباب الداعمة للاتجاه' : 'Supporting Technical Factors'}
           </h4>
           <ul className="space-y-2 text-sm text-slate-300">
             {report.supportingReasons.map((r, i) => (
@@ -528,7 +702,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
 
         <div className="bg-[#0D131F] border border-white/10 rounded-xl p-5 space-y-3">
           <h4 className="text-sm font-semibold text-[#F8FAFC]">
-            {isAr ? 'العوامل المعارضة والمخاطر' : 'Reasons Opposing / Risks'}
+            {isAr ? 'العوامل المعارضة والمخاطر' : 'Opposing Factors & Risks'}
           </h4>
           <ul className="space-y-2 text-sm text-slate-300">
             {report.opposingReasons.map((r, i) => (
@@ -546,7 +720,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div>
             <h4 className="text-xs font-semibold text-[#D4AF37] mb-2">
-              {isAr ? 'حقائق سوقية موثقة (Binance Data)' : 'Verified Market Facts'}
+              {isAr ? 'حقائق سوقية وبصرية موثقة' : 'Verified Market & Chart Facts'}
             </h4>
             <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside">
               {report.verifiedMarketFacts.map((f, i) => (
@@ -569,7 +743,7 @@ export function AiReportView({ report }: { report: AiAnalysisReport }) {
         <div className="pt-3 border-t border-white/8 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div className="text-slate-300">
             <strong className="text-[#E5C158]">
-              {isAr ? 'مؤشر التوافق التحليلي:' : 'Analytical Confluence Score:'}{' '}
+              {isAr ? 'مستوى الثقة التحليلية:' : 'Confidence Level:'}{' '}
               <span className="font-mono-num">{report.confidenceScore}/100</span>
             </strong>{' '}
             — <span className="text-slate-400">{report.confidenceExplanation}</span>

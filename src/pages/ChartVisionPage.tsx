@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Crown,
   Loader2,
+  RefreshCw,
   ScanLine,
   Sparkles,
   Upload,
@@ -32,6 +33,14 @@ import type {
 
 const TIMEFRAMES: Timeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d', '1w'];
 const QUICK_PAIRS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'] as const;
+
+const ANALYSIS_STAGES = [
+  { ar: 'جاري رفع صورة الشارت...', en: 'Uploading chart image...' },
+  { ar: 'جاري قراءة حركة السعر...', en: 'Reading price action...' },
+  { ar: 'جاري تحليل المؤشرات...', en: 'Analyzing indicators...' },
+  { ar: 'جاري تحديد مناطق الدخول والأهداف...', en: 'Identifying entry zones & targets...' },
+  { ar: 'اكتمل التحليل.', en: 'Analysis complete.' },
+] as const;
 
 function formatTfOptionLabel(tf: Timeframe): string {
   if (tf === '1d') return '1D';
@@ -69,6 +78,7 @@ export function ChartVisionPage() {
   const [detectWarning, setDetectWarning] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [stageIndex, setStageIndex] = useState<number>(-1);
   const [error, setError] = useState<string | null>(null);
   const [quota, setQuota] = useState<BrowserAiQuota>(() =>
     getBrowserAiQuota(user?.uid, hasProAccess),
@@ -76,6 +86,23 @@ export function ChartVisionPage() {
   const [report, setReport] = useState<AiAnalysisReport | null>(null);
 
   const detectSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const stageTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const clearStageTimers = () => {
+    for (const timer of stageTimersRef.current) {
+      clearTimeout(timer);
+    }
+    stageTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      clearStageTimers();
+      abortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     setQuota(getBrowserAiQuota(user?.uid, hasProAccess));
@@ -162,7 +189,7 @@ export function ChartVisionPage() {
         applyDetectedMetadata(detected);
       }
     } catch {
-      // Fall back to filename hint or manual confirmation without blocking upload
+      // Fall back quietly to filename hint or manual confirmation without blocking upload
     } finally {
       if (seq === detectSeqRef.current) {
         setDetecting(false);
@@ -176,16 +203,16 @@ export function ChartVisionPage() {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
       setError(
         isAr
-          ? 'يرجى رفع صورة بصيغة PNG أو JPEG أو WebP'
-          : 'Please upload PNG, JPEG, or WebP image',
+          ? 'صيغة الصورة غير مدعومة، يرجى رفع صورة بصيغة PNG أو JPEG أو WebP.'
+          : 'Unsupported image format. Please upload a PNG, JPEG, or WebP file.',
       );
       return;
     }
     if (file.size > 4.5 * 1024 * 1024) {
       setError(
         isAr
-          ? 'الحد الأقصى لحجم الصورة 4.5 ميجابايت'
-          : 'Maximum image size is 4.5MB',
+          ? 'حجم الصورة يتجاوز الحد المسموح (4.5 ميجابايت). يرجى اختيار صورة أصغر.'
+          : 'Image size exceeds the 4.5MB limit. Please choose a smaller file.',
       );
       return;
     }
@@ -200,20 +227,34 @@ export function ChartVisionPage() {
     setUploadedFileName(file.name);
 
     const reader = new FileReader();
+    reader.onerror = () => {
+      setError(
+        isAr
+          ? 'تعذر قراءة ملف الصورة المختار، يرجى المحاولة بصورة أخرى.'
+          : 'Unable to read the selected image file. Please try another screenshot.',
+      );
+    };
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      setPreviewUrl(dataUrl);
       const base64 = dataUrl.split(',')[1] || '';
-      setImageBase64(base64);
-      if (base64) {
-        void runAutoDetection(base64, nextMime, file.name);
+      if (!base64 || base64.length < 100) {
+        setError(
+          isAr
+            ? 'ملف الصورة غير صالح أو فارغ، يرجى رفع لقطة شاشة أوضح.'
+            : 'Invalid or empty image file. Please upload a valid chart screenshot.',
+        );
+        return;
       }
+      setPreviewUrl(dataUrl);
+      setImageBase64(base64);
+      void runAutoDetection(base64, nextMime, file.name);
     };
     reader.readAsDataURL(file);
   };
 
-  const handleAnalyze = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeAnalysis = async () => {
+    if (inFlightRef.current) return;
+
     if (!user) {
       navigate('/login');
       return;
@@ -230,8 +271,24 @@ export function ChartVisionPage() {
       return;
     }
 
+    inFlightRef.current = true;
+    clearStageTimers();
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError(null);
+    setReport(null);
+    setStageIndex(0);
+
+    // Advance stages smoothly across the live AI request lifecycle
+    stageTimersRef.current = [
+      setTimeout(() => setStageIndex((prev) => (prev >= 0 && prev < 1 ? 1 : prev)), 900),
+      setTimeout(() => setStageIndex((prev) => (prev >= 0 && prev < 2 ? 2 : prev)), 2400),
+      setTimeout(() => setStageIndex((prev) => (prev >= 0 && prev < 3 ? 3 : prev)), 4600),
+    ];
+
     try {
       let generated: AiAnalysisReport;
       if (imageBase64) {
@@ -243,6 +300,7 @@ export function ChartVisionPage() {
           confirmedTimeframe: confirmedTimeframe || undefined,
           tradingStyle,
           language,
+          signal: controller.signal,
         });
         generated = res.report;
         if (generated.recognizedChartInfo) {
@@ -259,6 +317,7 @@ export function ChartVisionPage() {
           timeframe: (confirmedTimeframe || '4h') as Timeframe,
           tradingStyle,
           language,
+          signal: controller.signal,
         });
         generated = res.report;
         if (!pairManuallyEdited && !confirmedSymbol.trim() && generated.symbol) {
@@ -272,22 +331,37 @@ export function ChartVisionPage() {
         }
       }
 
+      clearStageTimers();
+      setStageIndex(4);
+      await new Promise((r) => setTimeout(r, 450));
+
       setReport(generated);
 
       try {
         const histKey = `mourtrading_ai_history_v1:${user.uid}`;
         const rawHist = localStorage.getItem(histKey);
         const prev = rawHist ? (JSON.parse(rawHist) as AiAnalysisReport[]) : [];
-        const nextHist = [generated, ...(Array.isArray(prev) ? prev : []).filter((h) => h.id !== generated.id)].slice(0, 12);
+        const nextHist = [
+          generated,
+          ...(Array.isArray(prev) ? prev : []).filter((h) => h.id !== generated.id),
+        ].slice(0, 12);
         localStorage.setItem(histKey, JSON.stringify(nextHist));
       } catch {
         // ignore storage limit
       }
     } catch (err) {
+      clearStageTimers();
+      setStageIndex(-1);
       setError(formatAiError(err, language));
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
+  };
+
+  const handleAnalyze = (e: React.FormEvent) => {
+    e.preventDefault();
+    void executeAnalysis();
   };
 
   const freeLimitExhausted = Boolean(
@@ -303,6 +377,8 @@ export function ChartVisionPage() {
     Boolean(detectedInfo?.normalizedTimeframe && detectedInfo.timeframeStatus !== 'NOT_VISIBLE') &&
     tfManuallyEdited &&
     confirmedTimeframe !== detectedInfo?.normalizedTimeframe;
+
+  const progressPercent = stageIndex >= 0 ? Math.min(100, ((stageIndex + 1) / ANALYSIS_STAGES.length) * 100) : 0;
 
   return (
     <div className="space-y-6">
@@ -354,7 +430,7 @@ export function ChartVisionPage() {
         {/* Chart Upload Box */}
         <label className="flex flex-col items-center justify-center border border-dashed border-white/20 hover:border-[#D4AF37]/60 rounded-xl p-5 cursor-pointer bg-[#070A0F]/60 transition-colors">
           <Upload className="w-6 h-6 text-[#D4AF37] mb-2" />
-          <span className="text-sm font-medium text-slate-200">
+          <span className="text-sm font-medium text-slate-200 text-center">
             {previewUrl
               ? isAr
                 ? 'تغيير صورة الشارت المرفوعة'
@@ -369,6 +445,7 @@ export function ChartVisionPage() {
             accept="image/png,image/jpeg,image/webp"
             className="hidden"
             onChange={handleFileChange}
+            disabled={loading}
           />
         </label>
 
@@ -380,6 +457,7 @@ export function ChartVisionPage() {
             <div className="flex justify-end">
               <button
                 type="button"
+                disabled={loading}
                 onClick={() => {
                   setPreviewUrl(null);
                   setImageBase64('');
@@ -388,7 +466,7 @@ export function ChartVisionPage() {
                   setAutoPairStatus(null);
                   setAutoTfStatus(null);
                 }}
-                className="text-xs text-slate-400 hover:text-[#FCA5A5] cursor-pointer"
+                className="text-xs text-slate-400 hover:text-[#FCA5A5] disabled:opacity-50 cursor-pointer"
               >
                 {isAr ? 'إزالة الصورة والتحليل من السوق الحي فقط' : 'Remove image & analyze live Binance data only'}
               </button>
@@ -397,7 +475,7 @@ export function ChartVisionPage() {
         )}
 
         {/* Auto-detection progress or summary banner */}
-        {detecting && (
+        {detecting && !loading && (
           <div className="p-3 rounded-xl bg-[#D4AF37]/10 border border-[#D4AF37]/30 text-xs text-[#E5C158] flex items-center gap-2.5">
             <Loader2 className="w-4 h-4 animate-spin shrink-0" />
             <span>
@@ -423,13 +501,14 @@ export function ChartVisionPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={loading}
               onClick={() => {
                 setConfirmedSymbol('');
                 setPairManuallyEdited(false);
                 setAutoPairStatus(detectedInfo?.pairStatus || null);
                 if (detectedInfo?.pair) setConfirmedSymbol(detectedInfo.pair);
               }}
-              className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+              className={`min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer transition-colors disabled:opacity-50 ${
                 !pairManuallyEdited
                   ? 'bg-[#D4AF37] text-[#070A0F] border-[#D4AF37]'
                   : 'bg-[#070A0F] text-slate-300 border-white/12 hover:border-[#D4AF37]/40'
@@ -445,12 +524,13 @@ export function ChartVisionPage() {
                 <button
                   key={pair}
                   type="button"
+                  disabled={loading}
                   onClick={() => {
                     setConfirmedSymbol(pair);
                     setPairManuallyEdited(true);
                     setAutoPairStatus(null);
                   }}
-                  className={`min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-mono-num font-bold border cursor-pointer transition-colors ${
+                  className={`min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-mono-num font-bold border cursor-pointer transition-colors disabled:opacity-50 ${
                     selected
                       ? 'bg-[#D4AF37]/20 text-[#E5C158] border-[#D4AF37]'
                       : 'bg-[#070A0F] text-slate-300 border-white/12 hover:border-white/25'
@@ -485,6 +565,7 @@ export function ChartVisionPage() {
             <input
               type="text"
               dir="ltr"
+              disabled={loading}
               value={confirmedSymbol}
               onChange={(e) => {
                 const nextVal = e.target.value.toUpperCase();
@@ -493,7 +574,7 @@ export function ChartVisionPage() {
                 setAutoPairStatus(null);
               }}
               placeholder={isAr ? 'مثال: BTCUSDT (تلقائي أو يدوي)' : 'e.g. BTCUSDT'}
-              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC]"
+              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC] disabled:opacity-60"
             />
             {autoPairStatus === 'NOT_VISIBLE' && !confirmedSymbol && (
               <div className="text-[11px] text-amber-300/90">
@@ -537,6 +618,7 @@ export function ChartVisionPage() {
             </div>
             <select
               value={confirmedTimeframe}
+              disabled={loading}
               onChange={(e) => {
                 const nextTf = (e.target.value as Timeframe | '') || '';
                 setConfirmedTimeframe(nextTf);
@@ -544,7 +626,7 @@ export function ChartVisionPage() {
                 setAutoTfStatus(null);
               }}
               dir="ltr"
-              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC]"
+              className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#070A0F] border border-white/12 text-sm font-mono-num text-[#F8FAFC] disabled:opacity-60"
             >
               <option value="">{isAr ? 'Auto-detect (اكتشاف تلقائي)' : 'Auto-detect'}</option>
               {TIMEFRAMES.map((tf) => (
@@ -596,8 +678,9 @@ export function ChartVisionPage() {
                 <button
                   key={st.id}
                   type="button"
+                  disabled={loading}
                   onClick={() => setTradingStyle(st.id)}
-                  className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-60 ${
                     tradingStyle === st.id
                       ? 'bg-[#D4AF37] text-[#070A0F]'
                       : 'text-slate-400 hover:text-slate-100'
@@ -615,8 +698,8 @@ export function ChartVisionPage() {
           <div className="text-[11px] text-slate-400">
             {imageBase64
               ? isAr
-                ? 'وضع التحليل: قراءة صورة الشارت + التحقق من السعر الحي عند تأكيد الزوج'
-                : 'Mode: Chart screenshot vision + live Binance cross-check when pair confirmed'
+                ? 'وضع التحليل: قراءة صورة الشارت (الشموع، السيولة، BOS/CHoCH، الدعم والمقاومة) + التحقق الحي'
+                : 'Mode: Chart vision (candlesticks, liquidity, BOS/CHoCH, S/R) + live verification'
               : isAr
                 ? 'وضع التحليل: قراءة بيانات Binance Spot والمؤشرات الحية للزوج المختار'
                 : 'Mode: Live Binance Spot market & indicator analysis for selected pair'}
@@ -625,23 +708,82 @@ export function ChartVisionPage() {
           <button
             type="submit"
             disabled={loading || detecting || freeLimitExhausted}
-            className="min-h-[44px] px-7 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] disabled:opacity-50 text-[#070A0F] font-bold text-sm cursor-pointer"
+            className="min-h-[44px] px-7 rounded-xl bg-[#D4AF37] hover:bg-[#E5C158] disabled:opacity-50 text-[#070A0F] font-bold text-sm cursor-pointer inline-flex items-center gap-2 transition-colors"
           >
-            {loading
-              ? isAr
-                ? 'جاري التحليل...'
-                : 'Analyzing...'
-              : user
-                ? imageBase64
-                  ? isAr
-                    ? 'تحليل الشارت الآن'
-                    : 'Analyze Chart'
-                  : isAr
-                    ? 'تحليل الزوج الآن'
-                    : 'Analyze Pair Now'
-                : t.nav.login}
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>
+              {loading
+                ? isAr
+                  ? 'جاري التحليل...'
+                  : 'Analyzing...'
+                : user
+                  ? imageBase64
+                    ? isAr
+                      ? 'تحليل الشارت الآن'
+                      : 'Analyze Chart'
+                    : isAr
+                      ? 'تحليل الزوج الآن'
+                      : 'Analyze Pair Now'
+                  : t.nav.login}
+            </span>
           </button>
         </div>
+
+        {/* 5-Stage Professional Analysis Progress Card */}
+        {loading && stageIndex >= 0 && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl bg-[#070A0F] border border-[#D4AF37]/35 p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 font-bold text-[#E5C158]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#D4AF37]" />
+                <span>{isAr ? ANALYSIS_STAGES[stageIndex].ar : ANALYSIS_STAGES[stageIndex].en}</span>
+              </div>
+              <span className="font-mono-num text-slate-400">
+                {stageIndex + 1} / {ANALYSIS_STAGES.length}
+              </span>
+            </div>
+
+            <div className="w-full h-1.5 rounded-full bg-white/8 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-[#D4AF37] to-[#E5C158] transition-all duration-500"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              {ANALYSIS_STAGES.map((st, idx) => {
+                const isDone = idx < stageIndex || stageIndex === 4;
+                const isCurrent = idx === stageIndex && stageIndex < 4;
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 text-[11px] transition-colors ${
+                      isDone
+                        ? 'bg-[#10B981]/10 border-[#10B981]/35 text-[#10B981]'
+                        : isCurrent
+                          ? 'bg-[#D4AF37]/12 border-[#D4AF37]/45 text-[#E5C158] font-semibold'
+                          : 'bg-[#0D131F]/70 border-white/8 text-slate-500'
+                    }`}
+                  >
+                    {isDone ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#10B981]" />
+                    ) : isCurrent ? (
+                      <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[#D4AF37]" />
+                    ) : (
+                      <span className="w-3.5 h-3.5 rounded-full border border-white/15 inline-flex items-center justify-center text-[9px] font-mono-num shrink-0">
+                        {idx + 1}
+                      </span>
+                    )}
+                    <span className="leading-snug">{isAr ? st.ar : st.en}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {freeLimitExhausted && (
           <div className="p-4 rounded-xl bg-gradient-to-r from-[#D4AF37]/15 via-[#D4AF37]/8 to-[#0D131F] border border-[#D4AF37]/45 flex flex-wrap items-center justify-between gap-3">
@@ -662,8 +804,20 @@ export function ChartVisionPage() {
         )}
 
         {error && !freeLimitExhausted && (
-          <div className="p-3.5 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-xs text-[#FCA5A5]">
-            {error}
+          <div className="p-4 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-[#FCA5A5]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#EF4444]" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void executeAnalysis()}
+              className="min-h-[34px] px-3.5 py-1.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#E5C158] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>{t.common.retry}</span>
+            </button>
           </div>
         )}
       </form>

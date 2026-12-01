@@ -112,6 +112,8 @@ export interface AiAnalysisReport {
   timeframe: Timeframe;
   analysisType: 'market' | 'vision';
   verdict: 'BUY' | 'WAIT' | 'AVOID';
+  marketDirection?: 'LONG' | 'SHORT' | 'WAIT';
+  trendDirection?: 'BULLISH' | 'BEARISH' | 'SIDEWAYS';
   verifiedPrice: number;
   dataSource: string;
   dataTimestamp: string;
@@ -151,6 +153,13 @@ export interface AiAnalysisReport {
   aiInterpretations: string[];
   tradingStyle?: 'SPOT_SWING' | 'SPOT_SCALP' | 'SPOT_GENERAL';
   marketStructure?: string;
+  liquidityZones?: string[];
+  liquiditySweeps?: string[];
+  orderBlocks?: string[];
+  fairValueGaps?: string[];
+  indicatorReadings?: string[];
+  insufficientVisualData?: boolean;
+  imageQualityNote?: string;
   invalidationConditions?: string[];
   needsUserConfirmation?: boolean;
   recognizedChartInfo?: ChartRecognizedInfo;

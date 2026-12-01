@@ -242,8 +242,16 @@ export function MourAiPage() {
       )}
 
       {error && !freeLimitExhausted && (
-        <div className="p-4 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-sm text-[#FCA5A5]">
-          {error}
+        <div className="p-4 rounded-xl bg-[#EF4444]/10 border border-[#EF4444]/30 text-sm text-[#FCA5A5] flex flex-wrap items-center justify-between gap-3">
+          <span>{error}</span>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={(ev) => void handleAnalyze(ev as unknown as React.FormEvent)}
+            className="min-h-[34px] px-3.5 py-1.5 rounded-lg bg-[#D4AF37]/15 hover:bg-[#D4AF37]/25 border border-[#D4AF37]/40 text-[#E5C158] text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {t.common.retry}
+          </button>
         </div>
       )}
 

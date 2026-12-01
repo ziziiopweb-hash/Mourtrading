@@ -226,7 +226,9 @@ interface LocalDatabaseSnapshot {
   auth_failure_logs: LocalAuthFailureRow[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.mourtrading-data');
+const DATA_DIR = process.env.VERCEL
+  ? path.resolve('/tmp', '.mourtrading-data')
+  : path.resolve(process.cwd(), '.mourtrading-data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 export function createDefaultAppConfigRow(): LocalAppConfigRow {

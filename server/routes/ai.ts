@@ -21,6 +21,9 @@ import type { AiAnalysisReport } from '../../src/types/trading.ts';
 
 const router = Router();
 
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MIN_IMAGE_BYTES = 256;
+
 const aiLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   maxRequests: 25,
@@ -48,11 +51,123 @@ async function aiAuthMiddleware(req: Request, res: Response, next: NextFunction)
   const authHeader = req.headers.authorization || '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!bearerToken || bearerToken.split('.').length !== 3) {
-    res.status(401).json({ error: 'Authentication required. Please sign in to run AI analysis.' });
+    res.status(401).json({
+      error: 'Authentication required. Please sign in to run AI analysis.',
+      code: 'AUTH_REQUIRED',
+    });
     return;
   }
 
   next();
+}
+
+function validateImagePayload(
+  rawBase64: string,
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp',
+): { ok: true; base64: string } | { ok: false; status: number; code: string; error: string } {
+  const cleaned = rawBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '').replace(/\s+/g, '');
+  if (!cleaned || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IMAGE',
+      error: 'Invalid image encoding format.',
+    };
+  }
+
+  let buf: Buffer;
+  try {
+    buf = Buffer.from(cleaned, 'base64');
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IMAGE',
+      error: 'Unable to decode uploaded image.',
+    };
+  }
+
+  if (buf.length < MIN_IMAGE_BYTES) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IMAGE',
+      error: 'Uploaded image file appears empty or corrupted.',
+    };
+  }
+
+  if (buf.length > MAX_IMAGE_BYTES) {
+    return {
+      ok: false,
+      status: 413,
+      code: 'IMAGE_TOO_LARGE',
+      error: 'Uploaded image exceeds the 5MB limit.',
+    };
+  }
+
+  // Verify magic bytes match claimed image MIME type
+  const isPng = buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isWebp =
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  if (
+    (mimeType === 'image/png' && !isPng) ||
+    (mimeType === 'image/jpeg' && !isJpeg) ||
+    (mimeType === 'image/webp' && !isWebp)
+  ) {
+    if (!isPng && !isJpeg && !isWebp) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'UNSUPPORTED_IMAGE_FORMAT',
+        error: 'Unsupported image format. Please upload PNG, JPEG, or WebP.',
+      };
+    }
+  }
+
+  return { ok: true, base64: cleaned };
+}
+
+function classifyGeminiFailure(err: unknown): { status: number; code: string; error: string } {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+
+  if (lower.includes('not configured') || lower.includes('api key') || lower.includes('api_key') || lower.includes('401') || lower.includes('403')) {
+    return {
+      status: 503,
+      code: 'SERVICE_NOT_CONFIGURED',
+      error: 'AI analysis service requires valid server configuration.',
+    };
+  }
+  if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
+    return {
+      status: 429,
+      code: 'AI_RATE_LIMITED',
+      error: 'AI engine is temporarily busy. Please try again shortly.',
+    };
+  }
+  if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('econnreset') || lower.includes('abort')) {
+    return {
+      status: 504,
+      code: 'AI_TIMEOUT',
+      error: 'AI analysis timed out. Please try again.',
+    };
+  }
+  if (lower.includes('insufficient verified binance')) {
+    return {
+      status: 400,
+      code: 'PAIR_NOT_FOUND',
+      error: 'Trading pair data is unavailable.',
+    };
+  }
+  return {
+    status: 502,
+    code: 'AI_PROVIDER_ERROR',
+    error: 'Unable to complete AI analysis right now.',
+  };
 }
 
 const marketAnalyzeSchema = z.object({
@@ -63,13 +178,13 @@ const marketAnalyzeSchema = z.object({
 });
 
 const visionDetectSchema = z.object({
-  imageBase64: z.string().min(100).max(7_000_000),
+  imageBase64: z.string().min(100).max(7_500_000),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
   language: z.enum(['ar', 'en']).default('ar'),
 });
 
 const visionAnalyzeSchema = z.object({
-  imageBase64: z.string().min(100).max(7_000_000),
+  imageBase64: z.string().min(100).max(7_500_000),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
   fileName: z.string().trim().max(200).optional(),
   confirmedSymbol: z.string().trim().max(20).optional(),
@@ -99,7 +214,8 @@ router.get('/quota', requireAuth, async (req, res) => {
     const q = await getUserAiQuota(req.authUser!.uid, req.authUser!.plan, req.authUser!.role);
     res.json(q);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load quota' });
+    console.error('[AI /quota error]', err);
+    res.status(500).json({ error: 'Failed to load quota', code: 'QUOTA_ERROR' });
   }
 });
 
@@ -110,14 +226,16 @@ router.get('/history', requireAuth, async (req, res) => {
     const isProOrAdmin = hasProEntitlement(req.authUser);
     res.json({ analyses: analyses.map((r) => shapeReportForViewer(r, isProOrAdmin)) });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load analysis history' });
+    console.error('[AI /history error]', err);
+    res.status(500).json({ error: 'Failed to load analysis history', code: 'HISTORY_ERROR' });
   }
 });
 
 router.post('/analyze', aiAuthMiddleware, aiLimiter, async (req, res) => {
   if (!isGeminiConfigured()) {
+    console.error('[AI /analyze] GEMINI_API_KEY is not configured in server environment.');
     res.status(503).json({
-      error: 'Gemini AI is not configured. Missing environment variable: GEMINI_API_KEY',
+      error: 'AI analysis service is not configured on the server.',
       code: 'SERVICE_NOT_CONFIGURED',
       missingVars: ['GEMINI_API_KEY'],
     });
@@ -126,7 +244,10 @@ router.post('/analyze', aiAuthMiddleware, aiLimiter, async (req, res) => {
 
   const parsed = marketAnalyzeSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid analysis request' });
+    res.status(400).json({
+      error: 'Invalid market analysis parameters.',
+      code: 'INVALID_REQUEST',
+    });
     return;
   }
 
@@ -183,14 +304,20 @@ router.post('/analyze', aiAuthMiddleware, aiLimiter, async (req, res) => {
 
     res.json({ report });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'AI analysis failed' });
+    console.error('[AI /analyze error]', err);
+    const classified = classifyGeminiFailure(err);
+    res.status(classified.status).json({
+      error: classified.error,
+      code: classified.code,
+    });
   }
 });
 
 router.post('/detect-chart', aiAuthMiddleware, aiLimiter, async (req, res) => {
   if (!isGeminiConfigured()) {
+    console.error('[AI /detect-chart] GEMINI_API_KEY is not configured.');
     res.status(503).json({
-      error: 'Gemini AI is not configured. Missing environment variable: GEMINI_API_KEY',
+      error: 'AI analysis service is not configured on the server.',
       code: 'SERVICE_NOT_CONFIGURED',
       missingVars: ['GEMINI_API_KEY'],
     });
@@ -199,24 +326,40 @@ router.post('/detect-chart', aiAuthMiddleware, aiLimiter, async (req, res) => {
 
   const parsed = visionDetectSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chart image upload' });
+    res.status(400).json({
+      error: 'Invalid chart image payload.',
+      code: 'INVALID_IMAGE',
+    });
+    return;
+  }
+
+  const imgCheck = validateImagePayload(parsed.data.imageBase64, parsed.data.mimeType);
+  if (imgCheck.ok === false) {
+    res.status(imgCheck.status).json({ error: imgCheck.error, code: imgCheck.code });
     return;
   }
 
   try {
-    const detected = await detectChartMetadataFromImage(parsed.data);
+    const detected = await detectChartMetadataFromImage({
+      ...parsed.data,
+      imageBase64: imgCheck.base64,
+    });
     res.json({ detected });
   } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Chart detection failed',
+    console.error('[AI /detect-chart error]', err);
+    const classified = classifyGeminiFailure(err);
+    res.status(classified.status).json({
+      error: classified.error,
+      code: classified.code,
     });
   }
 });
 
 router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
   if (!isGeminiConfigured()) {
+    console.error('[AI /analyze-image] GEMINI_API_KEY is not configured.');
     res.status(503).json({
-      error: 'Gemini AI is not configured. Missing environment variable: GEMINI_API_KEY',
+      error: 'AI analysis service is not configured on the server.',
       code: 'SERVICE_NOT_CONFIGURED',
       missingVars: ['GEMINI_API_KEY'],
     });
@@ -225,7 +368,16 @@ router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
 
   const parsed = visionAnalyzeSchema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid chart image upload' });
+    res.status(400).json({
+      error: 'Invalid chart image upload request.',
+      code: 'INVALID_IMAGE',
+    });
+    return;
+  }
+
+  const imgCheck = validateImagePayload(parsed.data.imageBase64, parsed.data.mimeType);
+  if (imgCheck.ok === false) {
+    res.status(imgCheck.status).json({ error: imgCheck.error, code: imgCheck.code });
     return;
   }
 
@@ -245,7 +397,10 @@ router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
       }
     }
 
-    const report = await runChartVisionAnalysis(parsed.data);
+    const report = await runChartVisionAnalysis({
+      ...parsed.data,
+      imageBase64: imgCheck.base64,
+    });
 
     if (req.authUser) {
       const saveResult = await saveUserAiAnalysis(
@@ -282,7 +437,12 @@ router.post('/analyze-image', aiAuthMiddleware, aiLimiter, async (req, res) => {
 
     res.json({ report });
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Vision chart analysis failed' });
+    console.error('[AI /analyze-image error]', err);
+    const classified = classifyGeminiFailure(err);
+    res.status(classified.status).json({
+      error: classified.error,
+      code: classified.code,
+    });
   }
 });
 

@@ -43,12 +43,21 @@ const analysisResponseSchema = {
   properties: {
     coinName: { type: Type.STRING },
     verdict: { type: Type.STRING, enum: ['BUY', 'WAIT', 'AVOID'] },
+    marketDirection: { type: Type.STRING, enum: ['LONG', 'SHORT', 'WAIT'] },
+    trendDirection: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'SIDEWAYS'] },
     overallDirection: { type: Type.STRING },
     trendStrength: { type: Type.STRING },
     marketStructure: { type: Type.STRING },
     technicalAnalysis: { type: Type.STRING },
     supportLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
     resistanceLevels: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+    liquidityZones: { type: Type.ARRAY, items: { type: Type.STRING } },
+    liquiditySweeps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    orderBlocks: { type: Type.ARRAY, items: { type: Type.STRING } },
+    fairValueGaps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    indicatorReadings: { type: Type.ARRAY, items: { type: Type.STRING } },
+    insufficientVisualData: { type: Type.BOOLEAN },
+    imageQualityNote: { type: Type.STRING },
     entryZone: {
       type: Type.OBJECT,
       properties: {
@@ -81,14 +90,25 @@ const analysisResponseSchema = {
   required: [
     'coinName',
     'verdict',
+    'marketDirection',
+    'trendDirection',
     'overallDirection',
     'trendStrength',
+    'marketStructure',
     'technicalAnalysis',
     'supportLevels',
     'resistanceLevels',
+    'liquidityZones',
+    'liquiditySweeps',
+    'orderBlocks',
+    'fairValueGaps',
+    'indicatorReadings',
+    'insufficientVisualData',
+    'imageQualityNote',
     'entryZone',
     'bullishScenario',
     'bearishScenario',
+    'invalidationConditions',
     'riskLevel',
     'confidenceScore',
     'confidenceExplanation',
@@ -101,12 +121,59 @@ const analysisResponseSchema = {
   ],
 };
 
+function normalizeDirection(rawDir: unknown, fallbackVerdict: 'BUY' | 'WAIT' | 'AVOID'): 'LONG' | 'SHORT' | 'WAIT' {
+  if (rawDir === 'LONG' || rawDir === 'SHORT' || rawDir === 'WAIT') {
+    return rawDir;
+  }
+  if (fallbackVerdict === 'BUY') return 'LONG';
+  return 'WAIT';
+}
+
+function normalizeTrend(rawTrend: unknown, overallDirection: unknown): 'BULLISH' | 'BEARISH' | 'SIDEWAYS' {
+  if (rawTrend === 'BULLISH' || rawTrend === 'BEARISH' || rawTrend === 'SIDEWAYS') {
+    return rawTrend;
+  }
+  const s = String(overallDirection || '').toUpperCase();
+  if (s.includes('BULL') || s.includes('UP') || s.includes('صاعد')) return 'BULLISH';
+  if (s.includes('BEAR') || s.includes('DOWN') || s.includes('هابط')) return 'BEARISH';
+  return 'SIDEWAYS';
+}
+
 function sanitizePriceLevels(
   raw: Record<string, unknown>,
   verifiedPrice: number,
-  summary: TechnicalIndicatorsSummary,
+  summary: TechnicalIndicatorsSummary | null,
+  insufficientVisualData = false,
 ) {
-  const verdict = (raw.verdict as 'BUY' | 'WAIT' | 'AVOID') || 'WAIT';
+  const rawVerdict = (raw.verdict as 'BUY' | 'WAIT' | 'AVOID') || 'WAIT';
+  const rawMarketDirection = normalizeDirection(raw.marketDirection, rawVerdict);
+  const trendDirection = normalizeTrend(raw.trendDirection, raw.overallDirection);
+
+  if (insufficientVisualData) {
+    return {
+      verdict: 'WAIT' as const,
+      marketDirection: 'WAIT' as const,
+      trendDirection,
+      entryZone: {
+        justified: false,
+        low: null,
+        high: null,
+        note: String((raw.entryZone as { note?: string } | undefined)?.note || ''),
+      },
+      tp1: null,
+      tp2: null,
+      tp3: null,
+      stopLoss: null,
+      invalidationLevel: null,
+      riskRewardRatio: null,
+      potentialProfitPercent: { tp1: null, tp2: null, tp3: null },
+      potentialLossPercent: null,
+      confidenceScore: Math.min(35, Math.max(15, Math.round(Number(raw.confidenceScore || 25)))),
+      supportLevels: summary?.supportLevels ?? [],
+      resistanceLevels: summary?.resistanceLevels ?? [],
+    };
+  }
+
   const entryZone = (raw.entryZone as { justified: boolean; low?: number | null; high?: number | null; note: string }) || {
     justified: false,
     low: null,
@@ -114,8 +181,13 @@ function sanitizePriceLevels(
     note: '',
   };
 
-  const isPlausible = (val: unknown) =>
-    typeof val === 'number' && Number.isFinite(val) && val > verifiedPrice * 0.25 && val < verifiedPrice * 3.5;
+  const isPlausible = (val: unknown) => {
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) return false;
+    if (verifiedPrice > 0) {
+      return val > verifiedPrice * 0.2 && val < verifiedPrice * 4.0;
+    }
+    return true;
+  };
 
   let entryLow = isPlausible(entryZone.low) ? Number(entryZone.low) : null;
   let entryHigh = isPlausible(entryZone.high) ? Number(entryZone.high) : null;
@@ -127,48 +199,91 @@ function sanitizePriceLevels(
   let tp2 = isPlausible(raw.tp2) ? Number(raw.tp2) : null;
   let tp3 = isPlausible(raw.tp3) ? Number(raw.tp3) : null;
   let stopLoss = isPlausible(raw.stopLoss) ? Number(raw.stopLoss) : null;
-  let invalidationLevel = isPlausible(raw.invalidationLevel) ? Number(raw.invalidationLevel) : stopLoss;
+  const invalidationLevel = isPlausible(raw.invalidationLevel) ? Number(raw.invalidationLevel) : stopLoss;
 
-  // Enforce Spot long consistency when BUY/entry is justified
-  if (verdict !== 'BUY' || !entryZone.justified) {
-    entryZone.justified = verdict === 'BUY' && entryLow !== null && entryHigh !== null;
-  }
+  const refEntry =
+    entryHigh && entryLow
+      ? (entryHigh + entryLow) / 2
+      : entryLow || entryHigh || (verifiedPrice > 0 ? verifiedPrice : 0);
 
-  const refEntry = entryHigh && entryLow ? (entryHigh + entryLow) / 2 : verifiedPrice;
-  if (stopLoss !== null && stopLoss >= refEntry) {
+  if (rawMarketDirection === 'SHORT' && refEntry > 0) {
+    // SHORT ordering: TP3 < TP2 < TP1 < Entry < SL
+    if (stopLoss !== null && stopLoss <= refEntry) stopLoss = null;
+    if (tp1 !== null && tp1 >= refEntry) tp1 = null;
+    if (tp2 !== null && (tp1 === null || tp2 >= tp1)) tp2 = null;
+    if (tp3 !== null && (tp2 === null || tp3 >= tp2)) tp3 = null;
+  } else if (refEntry > 0) {
+    // LONG ordering: SL < Entry < TP1 < TP2 < TP3
+    if (stopLoss !== null && stopLoss >= refEntry) stopLoss = null;
+    if (tp1 !== null && tp1 <= refEntry) tp1 = null;
+    if (tp2 !== null && (tp1 === null || tp2 <= tp1)) tp2 = null;
+    if (tp3 !== null && (tp2 === null || tp3 <= tp2)) tp3 = null;
+  } else {
+    // Without any reference entry price, do not emit unreliable target/SL figures
+    tp1 = null;
+    tp2 = null;
+    tp3 = null;
     stopLoss = null;
   }
-  if (tp1 !== null && tp1 <= refEntry) tp1 = null;
-  if (tp2 !== null && (tp1 === null || tp2 <= tp1)) tp2 = null;
-  if (tp3 !== null && (tp2 === null || tp3 <= tp2)) tp3 = null;
 
-  const pct = (target: number | null) =>
-    target !== null && refEntry > 0 ? Number((((target - refEntry) / refEntry) * 100).toFixed(2)) : null;
+  const hasValidEntryRange = entryLow !== null && entryHigh !== null;
+  const setupJustified =
+    rawMarketDirection !== 'WAIT' && Boolean(entryZone.justified) && hasValidEntryRange;
+
+  const pct = (target: number | null) => {
+    if (target === null || refEntry <= 0) return null;
+    if (rawMarketDirection === 'SHORT') {
+      return Number((((refEntry - target) / refEntry) * 100).toFixed(2));
+    }
+    return Number((((target - refEntry) / refEntry) * 100).toFixed(2));
+  };
 
   const potentialLossPercent =
-    stopLoss !== null && refEntry > 0 ? Number((((stopLoss - refEntry) / refEntry) * 100).toFixed(2)) : null;
+    stopLoss !== null && refEntry > 0
+      ? rawMarketDirection === 'SHORT'
+        ? Number((((-1) * (stopLoss - refEntry) / refEntry) * 100).toFixed(2))
+        : Number((((stopLoss - refEntry) / refEntry) * 100).toFixed(2))
+      : null;
 
   let riskRewardRatio: number | null = null;
-  if (tp2 !== null && stopLoss !== null && refEntry > stopLoss) {
-    riskRewardRatio = Number(((tp2 - refEntry) / (refEntry - stopLoss)).toFixed(2));
-  } else if (tp1 !== null && stopLoss !== null && refEntry > stopLoss) {
-    riskRewardRatio = Number(((tp1 - refEntry) / (refEntry - stopLoss)).toFixed(2));
+  if (stopLoss !== null && refEntry > 0) {
+    const risk = Math.abs(refEntry - stopLoss);
+    const targetRef = tp2 ?? tp1;
+    if (risk > 0 && targetRef !== null) {
+      const reward = Math.abs(targetRef - refEntry);
+      if (reward > 0) {
+        riskRewardRatio = Number((reward / risk).toFixed(2));
+      }
+    }
   }
 
+  // MourTrading Spot verdict aligns safely: LONG justified -> BUY; SHORT -> AVOID for Spot long; else WAIT
+  const finalVerdict: 'BUY' | 'WAIT' | 'AVOID' =
+    rawMarketDirection === 'SHORT'
+      ? 'AVOID'
+      : rawMarketDirection === 'LONG' && setupJustified
+        ? 'BUY'
+        : rawVerdict === 'AVOID'
+          ? 'AVOID'
+          : 'WAIT';
+
   const rawConfidence = typeof raw.confidenceScore === 'number' ? raw.confidenceScore : 50;
-  const confidenceScore = Math.min(92, Math.max(15, Math.round(rawConfidence)));
+  const maxConfidence = verifiedPrice > 0 ? 92 : 76;
+  const confidenceScore = Math.min(maxConfidence, Math.max(15, Math.round(rawConfidence)));
 
   const supports = Array.isArray(raw.supportLevels)
     ? raw.supportLevels.filter(isPlausible).slice(0, 4)
-    : summary.supportLevels;
+    : summary?.supportLevels ?? [];
   const resistances = Array.isArray(raw.resistanceLevels)
     ? raw.resistanceLevels.filter(isPlausible).slice(0, 4)
-    : summary.resistanceLevels;
+    : summary?.resistanceLevels ?? [];
 
   return {
-    verdict,
+    verdict: finalVerdict,
+    marketDirection: rawMarketDirection,
+    trendDirection,
     entryZone: {
-      justified: Boolean(entryZone.justified && entryLow !== null && entryHigh !== null),
+      justified: setupJustified,
       low: entryLow,
       high: entryHigh,
       note: entryZone.note || '',
@@ -186,8 +301,8 @@ function sanitizePriceLevels(
     },
     potentialLossPercent,
     confidenceScore,
-    supportLevels: supports.length ? supports : summary.supportLevels,
-    resistanceLevels: resistances.length ? resistances : summary.resistanceLevels,
+    supportLevels: supports.length ? supports : (summary?.supportLevels ?? []),
+    resistanceLevels: resistances.length ? resistances : (summary?.resistanceLevels ?? []),
   };
 }
 
@@ -235,6 +350,14 @@ async function resolveAutoMajorPair(language: Language): Promise<{ symbol: strin
         ? 'تم اختيار BTCUSDT تلقائياً كزوج مرجعي رئيسي للسوق الفوري.'
         : 'Auto-selected BTCUSDT as the primary Spot market benchmark.',
   };
+}
+
+function cleanStringArray(val: unknown, max = 8): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, max);
 }
 
 export async function runMarketAnalysis(params: {
@@ -286,14 +409,14 @@ export async function runMarketAnalysis(params: {
 
   const dataTimestamp = new Date().toISOString();
 
-  const systemInstruction = `You are Mour AI, the quantitative Spot trading analyst for MourTrading.
+  const systemInstruction = `You are Mour AI, the senior quantitative Spot & SMC trading analyst for MourTrading.
 CRITICAL RULES:
 1. Never promise guaranteed profits or certainty.
 2. Never fabricate prices, indicator numbers, or order book figures. Only cite values provided in the VERIFIED MARKET DATA payload.
-3. Explicitly separate verified market facts from AI interpretations in the dedicated arrays.
-4. For Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}), only recommend BUY with entryZone.justified=true when trend, momentum, and R:R (>= 1.5) justify an entry; otherwise choose WAIT or AVOID.
-5. Do not present confidenceScore (0-100) as a statistically validated probability — explain in confidenceExplanation that it is an analytical confluence heuristic.
-6. Include explicit marketStructure and invalidationConditions.
+3. Explicitly identify marketDirection (LONG | SHORT | WAIT), trendDirection (BULLISH | BEARISH | SIDEWAYS), marketStructure (BOS, CHoCH, MSS), liquidityZones, liquiditySweeps, orderBlocks, fairValueGaps, and indicatorReadings (RSI, MACD, EMAs) strictly from the verified candles & indicators.
+4. For Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}), only recommend verdict="BUY" and entryZone.justified=true when trend, momentum, and R:R (>= 1.5) justify a LONG entry; set verdict="AVOID" when marketDirection="SHORT", or "WAIT" when confirmation is lacking.
+5. Set insufficientVisualData=false and imageQualityNote="" since this is verified live market data.
+6. Include explicit invalidationConditions and invalidationLevel.
 7. Output all prose fields in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
 
   const promptPayload = {
@@ -335,7 +458,7 @@ CRITICAL RULES:
 
   const rawText = (response.text ?? '{}').trim();
   const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  const sanitized = sanitizePriceLevels(parsed, ticker.lastPrice, primarySummary);
+  const sanitized = sanitizePriceLevels(parsed, ticker.lastPrice, primarySummary, false);
 
   return {
     id: `ai_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
@@ -344,12 +467,21 @@ CRITICAL RULES:
     timeframe: params.timeframe,
     analysisType: 'market',
     verdict: sanitized.verdict,
+    marketDirection: sanitized.marketDirection,
+    trendDirection: sanitized.trendDirection,
     verifiedPrice: ticker.lastPrice,
     dataSource: 'Binance Spot (data-api.binance.vision)',
     dataTimestamp,
     overallDirection: String(parsed.overallDirection || primarySummary.trendDirection),
     trendStrength: String(parsed.trendStrength || primarySummary.trendStrength),
     marketStructure: String(parsed.marketStructure || primarySummary.marketStructure),
+    liquidityZones: cleanStringArray(parsed.liquidityZones),
+    liquiditySweeps: cleanStringArray(parsed.liquiditySweeps),
+    orderBlocks: cleanStringArray(parsed.orderBlocks),
+    fairValueGaps: cleanStringArray(parsed.fairValueGaps),
+    indicatorReadings: cleanStringArray(parsed.indicatorReadings),
+    insufficientVisualData: false,
+    imageQualityNote: '',
     tradingStyle,
     technicalAnalysis: String(parsed.technicalAnalysis || ''),
     supportLevels: sanitized.supportLevels,
@@ -365,18 +497,16 @@ CRITICAL RULES:
     bullishScenario: String(parsed.bullishScenario || ''),
     bearishScenario: String(parsed.bearishScenario || ''),
     invalidationLevel: sanitized.invalidationLevel,
-    invalidationConditions: Array.isArray(parsed.invalidationConditions)
-      ? parsed.invalidationConditions.map(String)
-      : [],
+    invalidationConditions: cleanStringArray(parsed.invalidationConditions),
     riskLevel: (parsed.riskLevel as 'LOW' | 'MEDIUM' | 'HIGH') || 'MEDIUM',
     confidenceScore: sanitized.confidenceScore,
     confidenceExplanation: String(parsed.confidenceExplanation || ''),
-    supportingReasons: Array.isArray(parsed.supportingReasons) ? parsed.supportingReasons.map(String) : [],
-    opposingReasons: Array.isArray(parsed.opposingReasons) ? parsed.opposingReasons.map(String) : [],
-    technicalReasons: Array.isArray(parsed.technicalReasons) ? parsed.technicalReasons.map(String) : [],
+    supportingReasons: cleanStringArray(parsed.supportingReasons),
+    opposingReasons: cleanStringArray(parsed.opposingReasons),
+    technicalReasons: cleanStringArray(parsed.technicalReasons),
     limitationsAndUncertainty: String(parsed.limitationsAndUncertainty || ''),
-    verifiedMarketFacts: Array.isArray(parsed.verifiedMarketFacts) ? parsed.verifiedMarketFacts.map(String) : [],
-    aiInterpretations: Array.isArray(parsed.aiInterpretations) ? parsed.aiInterpretations.map(String) : [],
+    verifiedMarketFacts: cleanStringArray(parsed.verifiedMarketFacts),
+    aiInterpretations: cleanStringArray(parsed.aiInterpretations),
     symbolResolutionMethod: resolutionMethod,
     symbolSelectionReason: selectionReason,
     analysisEngine: 'gemini_ai',
@@ -463,7 +593,6 @@ function normalizeDetectedTimeframe(raw?: string): {
     return { display, selectValue: tf };
   }
 
-  // Keep other exact visible chart intervals (e.g., 3m, 30m, 2h, 6h, 12h) cleanly for display
   if (/^(3m|30m|2h|3h|6h|8h|12h|1M)$/i.test(s)) {
     const nearest: Timeframe =
       low === '3m'
@@ -496,6 +625,7 @@ export async function detectChartMetadataFromImage(params: {
       pairStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
       timeframe: { type: Type.STRING },
       timeframeStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
+      isReadableChart: { type: Type.BOOLEAN },
       visualObservations: { type: Type.STRING },
     },
     required: [
@@ -504,6 +634,7 @@ export async function detectChartMetadataFromImage(params: {
       'pairStatus',
       'timeframe',
       'timeframeStatus',
+      'isReadableChart',
       'visualObservations',
     ],
   };
@@ -519,16 +650,17 @@ export async function detectChartMetadataFromImage(params: {
           },
         },
         {
-          text: `Inspect this crypto candlestick chart screenshot carefully (top header, chart watermark, exchange label, timeframe bar, price scale, and axis timestamps).
-1. Identify the coin name and exact Spot trading pair (e.g. BTCUSDT, ETHUSDT, PEPEUSDT, SOLUSDT). Normalize separators like BTC/USDT or BTC-USDT to BTCUSDT.
+          text: `Inspect this uploaded image carefully to verify whether it is a readable candlestick/trading chart screenshot:
+1. Set isReadableChart=false if the image is NOT a financial/crypto chart, or is completely blurry, unreadable, blank, or cropped beyond recognition of candlesticks. Otherwise true.
+2. Identify the coin name and exact Spot trading pair (e.g. BTCUSDT, ETHUSDT, PEPEUSDT, SOLUSDT). Normalize separators like BTC/USDT or BTC-USDT to BTCUSDT.
    - Set pairStatus="CONFIRMED" ONLY if the pair/symbol is clearly readable in the image.
-   - Set pairStatus="ESTIMATED" if the text is small, blurry, partially cropped, or only the base coin name/logo is visible (e.g., only "BTC" or "PEPE" visible).
+   - Set pairStatus="ESTIMATED" if the text is small, blurry, partially cropped, or only the base coin name/logo is visible.
    - Set pairStatus="NOT_VISIBLE" and return pair="" if no coin or symbol appears clearly anywhere in the image. NEVER guess a pair like BTCUSDT when unseen.
-2. Identify the exact chart timeframe (1m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1d, 1w). Map "D"/"Daily" -> "1d", "W"/"Weekly" -> "1w", "60" -> "1h", "240" -> "4h".
+3. Identify the exact chart timeframe (1m, 5m, 15m, 30m, 1h, 2h, 4h, 6h, 12h, 1d, 1w). Map "D"/"Daily" -> "1d", "W"/"Weekly" -> "1w", "60" -> "1h", "240" -> "4h".
    - Set timeframeStatus="CONFIRMED" ONLY if the timeframe label is clearly readable in the image.
    - Set timeframeStatus="ESTIMATED" if the text is tiny, cropped, blurry, or estimated from candle date/time intervals on the X-axis.
    - Set timeframeStatus="NOT_VISIBLE" and return timeframe="" if the timeframe is not clearly visible. NEVER default to "1h" when unseen.
-3. Briefly summarize visualObservations (${params.language === 'en' ? 'in English' : 'in Arabic'}).`,
+4. Briefly summarize visualObservations (${params.language === 'en' ? 'in English' : 'in Arabic'}).`,
         },
       ],
     },
@@ -545,6 +677,7 @@ export async function detectChartMetadataFromImage(params: {
     pairStatus?: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE';
     timeframe?: string;
     timeframeStatus?: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE';
+    isReadableChart?: boolean;
     visualObservations?: string;
   };
 
@@ -577,8 +710,18 @@ export async function detectChartMetadataFromImage(params: {
     normalizedTimeframe: timeframeStatus === 'NOT_VISIBLE' ? ('' as const) : tfNorm.selectValue,
     timeframeStatus,
     confidence,
+    isReadableChart: rec.isReadableChart !== false,
     visualObservations: String(rec.visualObservations || '').trim(),
   };
+}
+
+function extractSymbolFromFileNameHint(fileName?: string): string {
+  if (!fileName) return '';
+  const match = fileName.toUpperCase().match(/([A-Z]{2,8})[-_]?USDT/);
+  if (match?.[1]) {
+    return normalizeDetectedPair(`${match[1]}USDT`);
+  }
+  return '';
 }
 
 export async function runChartVisionAnalysis(params: {
@@ -594,7 +737,7 @@ export async function runChartVisionAnalysis(params: {
   const isAr = params.language === 'ar';
   const tradingStyle = params.tradingStyle || 'SPOT_SWING';
 
-  // Step 1: Detect coin, pair, and timeframe strictly from the uploaded screenshot
+  // Step 1: Detect chart readability, coin, pair, and timeframe strictly from screenshot
   const rec = await detectChartMetadataFromImage({
     imageBase64: params.imageBase64,
     mimeType: params.mimeType,
@@ -602,12 +745,16 @@ export async function runChartVisionAnalysis(params: {
   });
 
   const userConfirmedPair = normalizeDetectedPair(params.confirmedSymbol);
-  const resolvedPair = userConfirmedPair || rec.pair;
+  const fileNamePair = !userConfirmedPair && !rec.pair ? extractSymbolFromFileNameHint(params.fileName) : '';
+  const resolvedPair = userConfirmedPair || rec.pair || fileNamePair;
   const resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = userConfirmedPair
     ? 'manual'
     : rec.pair
       ? 'image_ocr'
-      : 'live_market_auto';
+      : fileNamePair
+        ? 'filename'
+        : 'live_market_auto';
+
   const selectionReason = userConfirmedPair
     ? isAr
       ? `تم اعتماد الزوج ${userConfirmedPair} بناءً على اختيارك المباشر.`
@@ -616,53 +763,78 @@ export async function runChartVisionAnalysis(params: {
       ? isAr
         ? `تم استخراج الزوج ${rec.pair} تلقائياً من صورة الشارت.`
         : `Extracted ${rec.pair} automatically from the chart image.`
-      : isAr
-        ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
-        : 'Visual chart structure analysis.';
+      : fileNamePair
+        ? isAr
+          ? `تم استخلاص الزوج ${fileNamePair} من اسم ملف الشارت.`
+          : `Extracted ${fileNamePair} from chart file name.`
+        : isAr
+          ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
+          : 'Visual chart structure analysis.';
 
   const userConfirmedTf =
     params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
       ? params.confirmedTimeframe
       : '';
-  const resolvedTf: Timeframe =
-    userConfirmedTf || (rec.normalizedTimeframe || '1h');
+  const resolvedTf: Timeframe = userConfirmedTf || (rec.normalizedTimeframe || '1h');
 
   const needsUserConfirmation =
     !userConfirmedPair && (rec.pairStatus !== 'CONFIRMED' || !resolvedPair);
 
-  // Attempt live Binance cross-verification only when a pair exists
-  const ticker = resolvedPair
-    ? await binanceMarket.getTickerBySymbol(resolvedPair).catch(() => null)
-    : null;
-  const candles = ticker
-    ? await binanceMarket.getKlines(resolvedPair, resolvedTf, 200).catch(() => [])
-    : [];
+  // Attempt live Binance cross-verification only when a pair exists and image is a readable chart
+  const ticker =
+    resolvedPair && rec.isReadableChart
+      ? await binanceMarket.getTickerBySymbol(resolvedPair).catch(() => null)
+      : null;
+  const candles =
+    ticker && rec.isReadableChart
+      ? await binanceMarket.getKlines(resolvedPair, resolvedTf, 200).catch(() => [])
+      : [];
   const summary =
     ticker && candles.length >= 30
       ? summarizeIndicators(resolvedPair, resolvedTf, candles)
       : null;
 
   const dataTimestamp = new Date().toISOString();
-  const promptText = `Analyze the uploaded chart image for Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}) together with ${
-    ticker && summary
-      ? `VERIFIED LIVE BINANCE DATA: ${JSON.stringify({
-          pair: resolvedPair,
-          timeframeUsed: resolvedTf,
-          detectedPairFromImage: rec.pair || 'NOT_VISIBLE',
-          pairStatus: rec.pairStatus,
-          detectedTimeframeFromImage: rec.timeframe || 'NOT_VISIBLE',
-          timeframeStatus: rec.timeframeStatus,
-          verifiedPrice: ticker.lastPrice,
-          indicators: summary,
-          visualNote: rec.visualObservations,
-        })}`
-      : `ONLY visual chart observations (${rec.visualObservations || 'chart image'}).
-Pair detection status: ${rec.pairStatus} (${rec.pair || 'NOT_VISIBLE'}).
-Timeframe detection status: ${rec.timeframeStatus} (${rec.timeframe || 'NOT_VISIBLE'}).
-Since live market verification is unavailable or the symbol/timeframe is not clearly visible, DO NOT guess or fabricate missing symbols, timeframes, or unverified exact numbers. Base your entire technical analysis strictly on the visible candlestick structure, trend, chart patterns, visible support/resistance zones, and momentum shown in the image, and set verdict to WAIT or AVOID.`
-  }
-Include explicit marketStructure and invalidationConditions.
-Respond in ${isAr ? 'Arabic' : 'English'}.`;
+  const promptText = `Perform a quantitative + Smart Money Concepts (SMC) visual analysis of this uploaded chart screenshot for Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}).
+
+MANDATORY VISUAL INSPECTION REQUIREMENTS:
+1. Candlesticks & Price Action: Read the candle sequence, highs/lows, rejections, wicks, and current momentum directly from the screenshot.
+2. Market Structure: Explicitly identify BOS (Break of Structure), CHoCH (Change of Character), and MSS (Market Structure Shift) clearly visible on the chart.
+3. Trend & Direction: Determine trendDirection (BULLISH | BEARISH | SIDEWAYS) and marketDirection (LONG | SHORT | WAIT).
+4. Support & Resistance Zones: Read visible horizontal support/resistance zones from the Y-axis price scale when readable.
+5. Liquidity & SMC Elements (ONLY when clearly visible — leave array empty [] if not clearly observable):
+   - liquidityZones: Equal highs/lows, swing liquidity pools, stop-hunt targets.
+   - liquiditySweeps: Visible wick sweeps above highs or below lows.
+   - orderBlocks: Clear bullish/bearish order block zones driving displacement.
+   - fairValueGaps: Clear 3-candle Fair Value Gaps (FVG / imbalances).
+6. Indicators (ONLY when visibly plotted on the chart or provided in verified live data — NEVER invent RSI, MACD, or MA numbers):
+   - indicatorReadings: Report visible RSI, MACD, Moving Averages (EMA/SMA), or volume observations accurately, or state none visible in the screenshot.
+7. Insufficient Information Handling:
+   - If the image is NOT a trading chart, or candlesticks/price scale are too blurry, dark, cropped, or unreadable to determine a real setup: set insufficientVisualData=true, set marketDirection="WAIT", verdict="WAIT", entryZone.justified=false, clear entry/SL/TP/support/resistance to null/[], and write a clear request in imageQualityNote asking the user for a higher-resolution screenshot showing candles and the price axis.
+8. Strict Anti-Hallucination Rule: Never invent chart levels, hidden timeframes, or indicator readings not present in the image or verified dataset.
+
+${
+  ticker && summary
+    ? `VERIFIED LIVE BINANCE CROSS-CHECK DATA: ${JSON.stringify({
+        pair: resolvedPair,
+        timeframeUsed: resolvedTf,
+        detectedPairFromImage: rec.pair || 'NOT_VISIBLE',
+        pairStatus: rec.pairStatus,
+        detectedTimeframeFromImage: rec.timeframe || 'NOT_VISIBLE',
+        timeframeStatus: rec.timeframeStatus,
+        verifiedPrice: ticker.lastPrice,
+        indicators: summary,
+        visualNote: rec.visualObservations,
+      })}`
+    : `VISUAL SCREENSHOT CONTEXT (no live ticker matched or chart requires pure visual reading):
+- Chart readable: ${rec.isReadableChart ? 'YES' : 'NO'}
+- Visual observation: ${rec.visualObservations || 'Analyze directly from image'}
+- Pair status: ${rec.pairStatus} (${resolvedPair || 'NOT_VISIBLE'})
+- Timeframe status: ${rec.timeframeStatus} (${rec.timeframe || 'NOT_VISIBLE'})
+Only cite price levels (Entry Zone, SL, TP1/TP2/TP3, Support, Resistance) if numeric Y-axis values are clearly legible on the chart; otherwise keep numeric price fields null and explain visually.`
+}
+
+Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
 
   const reportRes = await ai.models.generateContent({
     model: 'gemini-4-hydrogen',
@@ -679,40 +851,24 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     },
     config: {
       systemInstruction:
-        'You are Mour AI Vision Analyst. Combine visual chart structure with verified Binance data if available. Never fabricate live prices, symbols, or timeframes. When pair or timeframe is not visible in the image, analyze strictly what is visually observable on the chart.',
+        'You are Mour AI Vision Analyst, an institutional price-action & SMC analyst. Inspect every candlestick, structure break (BOS/CHoCH/MSS), liquidity pool, order block, FVG, and indicator visible on the chart. Never fabricate data or invent prices. If the screenshot lacks clarity, set insufficientVisualData=true and request a clearer image.',
       responseMimeType: 'application/json',
       responseSchema: analysisResponseSchema,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
     },
   });
 
   const parsed = JSON.parse((reportRes.text ?? '{}').trim()) as Record<string, unknown>;
+  const insufficientVisualData = Boolean(parsed.insufficientVisualData) || !rec.isReadableChart;
   const verifiedPrice = ticker?.lastPrice ?? 0;
 
-  const sanitized =
-    ticker && summary
-      ? sanitizePriceLevels(parsed, verifiedPrice, summary)
-      : {
-          verdict: 'WAIT' as const,
-          entryZone: {
-            justified: false,
-            low: null,
-            high: null,
-            note: isAr
-              ? 'التحليل مبني على ما هو مرئي في الشارت فقط — يُنصح بتأكيد الزوج والإطار الزمني قبل اتخاذ قرار دخول.'
-              : 'Analysis is based on visible chart structure only — confirm pair and timeframe before entering.',
-          },
-          tp1: null,
-          tp2: null,
-          tp3: null,
-          stopLoss: null,
-          invalidationLevel: null,
-          riskRewardRatio: null,
-          potentialProfitPercent: { tp1: null, tp2: null, tp3: null },
-          potentialLossPercent: null,
-          confidenceScore: Math.min(55, Number(parsed.confidenceScore || 40)),
-          supportLevels: [],
-          resistanceLevels: [],
-        };
+  const sanitized = sanitizePriceLevels(parsed, verifiedPrice, summary, insufficientVisualData);
+
+  const fallbackQualityNote = insufficientVisualData
+    ? isAr
+      ? 'الصورة غير واضحة بما يكفي لقراءة الشموع أو المستويات السعرية بدقة. يرجى رفع لقطة شاشة أوضح تُظهر الشموع ومحور الأسعار بشكل كامل.'
+      : 'The uploaded chart screenshot is not clear enough to reliably read candlesticks or price levels. Please upload a sharper screenshot showing candles and the price axis.'
+    : '';
 
   return {
     id: `aiv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
@@ -725,15 +881,28 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     ),
     timeframe: resolvedTf,
     analysisType: 'vision',
-    verdict: needsUserConfirmation ? 'WAIT' : sanitized.verdict,
+    verdict: insufficientVisualData || needsUserConfirmation ? (sanitized.marketDirection === 'SHORT' && !insufficientVisualData ? 'AVOID' : 'WAIT') : sanitized.verdict,
+    marketDirection: insufficientVisualData ? 'WAIT' : sanitized.marketDirection,
+    trendDirection: sanitized.trendDirection,
     verifiedPrice,
-    dataSource: ticker
-      ? 'Chart Screenshot + Binance Spot Verified'
-      : 'Chart Screenshot Only (Visual Structure)',
+    dataSource: insufficientVisualData
+      ? isAr
+        ? 'صورة شارت غير واضحة — يلزم لقطة أوضح'
+        : 'Unclear Chart Screenshot — Better Image Needed'
+      : ticker
+        ? 'Chart Screenshot + Binance Spot Verified'
+        : 'Chart Screenshot (Visual Y-Axis Levels)',
     dataTimestamp,
-    overallDirection: String(parsed.overallDirection || 'NEUTRAL'),
+    overallDirection: String(parsed.overallDirection || sanitized.trendDirection || 'SIDEWAYS'),
     trendStrength: String(parsed.trendStrength || 'UNCERTAIN'),
     marketStructure: String(parsed.marketStructure || summary?.marketStructure || ''),
+    liquidityZones: cleanStringArray(parsed.liquidityZones),
+    liquiditySweeps: cleanStringArray(parsed.liquiditySweeps),
+    orderBlocks: cleanStringArray(parsed.orderBlocks),
+    fairValueGaps: cleanStringArray(parsed.fairValueGaps),
+    indicatorReadings: cleanStringArray(parsed.indicatorReadings),
+    insufficientVisualData,
+    imageQualityNote: String(parsed.imageQualityNote || fallbackQualityNote).trim(),
     tradingStyle,
     technicalAnalysis: String(parsed.technicalAnalysis || rec.visualObservations || ''),
     supportLevels: sanitized.supportLevels,
@@ -749,18 +918,16 @@ Respond in ${isAr ? 'Arabic' : 'English'}.`;
     bullishScenario: String(parsed.bullishScenario || ''),
     bearishScenario: String(parsed.bearishScenario || ''),
     invalidationLevel: sanitized.invalidationLevel,
-    invalidationConditions: Array.isArray(parsed.invalidationConditions)
-      ? parsed.invalidationConditions.map(String)
-      : [],
+    invalidationConditions: cleanStringArray(parsed.invalidationConditions),
     riskLevel: (parsed.riskLevel as 'LOW' | 'MEDIUM' | 'HIGH') || 'HIGH',
     confidenceScore: sanitized.confidenceScore,
     confidenceExplanation: String(parsed.confidenceExplanation || ''),
-    supportingReasons: Array.isArray(parsed.supportingReasons) ? parsed.supportingReasons.map(String) : [],
-    opposingReasons: Array.isArray(parsed.opposingReasons) ? parsed.opposingReasons.map(String) : [],
-    technicalReasons: Array.isArray(parsed.technicalReasons) ? parsed.technicalReasons.map(String) : [],
+    supportingReasons: cleanStringArray(parsed.supportingReasons),
+    opposingReasons: cleanStringArray(parsed.opposingReasons),
+    technicalReasons: cleanStringArray(parsed.technicalReasons),
     limitationsAndUncertainty: String(parsed.limitationsAndUncertainty || ''),
-    verifiedMarketFacts: Array.isArray(parsed.verifiedMarketFacts) ? parsed.verifiedMarketFacts.map(String) : [],
-    aiInterpretations: Array.isArray(parsed.aiInterpretations) ? parsed.aiInterpretations.map(String) : [],
+    verifiedMarketFacts: cleanStringArray(parsed.verifiedMarketFacts),
+    aiInterpretations: cleanStringArray(parsed.aiInterpretations),
     needsUserConfirmation,
     recognizedChartInfo: {
       coin: rec.coin,

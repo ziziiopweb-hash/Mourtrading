@@ -191,21 +191,75 @@ export function recordBrowserAiUsage(userId: string | undefined, isPro: boolean)
   return getBrowserAiQuota(userId, isPro);
 }
 
+/**
+ * Translates technical/API errors into clean, user-friendly Arabic/English guidance.
+ * Never surfaces raw HTTP status codes (404, 500), "Service endpoint unavailable",
+ * "Internal Server Error", or stack traces to users.
+ */
 export function formatAiError(err: unknown, language: Language): string {
+  const isAr = language === 'ar';
+
   if (err instanceof ApiError) {
-    if (err.code === 'SERVICE_NOT_CONFIGURED' && err.missingVars?.includes('GEMINI_API_KEY')) {
-      return language === 'ar'
-        ? 'خدمة التحليل الذكي غير مفعّلة على الخادم بعد. يرجى التحقق من GEMINI_API_KEY في إعدادات الأسرار (Settings > Secrets).'
-        : 'AI analysis service is not configured on the server. Check GEMINI_API_KEY in Settings > Secrets.';
+    if (err.code === 'PRO_UPGRADE_REQUIRED') {
+      return isAr
+        ? 'لقد استنفدت الحد المجاني اليومي للتحليلات. قم بالترقية إلى خطة Pro للحصول على تحليلات غير محدودة.'
+        : 'Daily free AI limit reached. Upgrade to Pro for unlimited analyses.';
     }
-    return err.message;
+    if (err.code === 'SERVICE_NOT_CONFIGURED') {
+      return isAr
+        ? 'محرك التحليل الذكي غير مفعّل حالياً على الخادم. يرجى التواصل مع الإدارة أو التحقق من إعدادات الخدمة.'
+        : 'The AI analysis engine is currently not activated on the server. Please check service configuration.';
+    }
+    if (err.code === 'AUTH_REQUIRED' || err.status === 401) {
+      return isAr
+        ? 'يرجى تسجيل الدخول للمتابعة وتشغيل التحليل الذكي.'
+        : 'Please sign in to run AI analysis.';
+    }
+    if (err.code === 'INVALID_IMAGE' || err.code === 'UNSUPPORTED_IMAGE_FORMAT') {
+      return isAr
+        ? 'الصورة غير واضحة أو صيغتها غير مدعومة، يرجى رفع صورة PNG أو JPEG أو WebP بجودة أفضل.'
+        : 'The uploaded image is unclear or unsupported. Please upload a clearer PNG, JPEG, or WebP chart screenshot.';
+    }
+    if (err.code === 'IMAGE_TOO_LARGE' || err.status === 413) {
+      return isAr
+        ? 'حجم صورة الشارت كبير جداً. يرجى رفع صورة بحجم أقل من 4.5 ميجابايت.'
+        : 'The chart image file is too large. Please upload an image smaller than 4.5MB.';
+    }
+    if (err.code === 'PAIR_NOT_FOUND') {
+      return isAr
+        ? 'لم نتمكن من تحديد زوج التداول تلقائياً أو جلب بياناته. يرجى اختيار الزوج يدوياً والمحاولة مجدداً.'
+        : 'Could not determine the trading pair automatically. Please select it manually and try again.';
+    }
+    if (err.code === 'AI_RATE_LIMITED' || err.status === 429) {
+      return isAr
+        ? 'محرك التحليل مشغول حالياً بكثرة الطلبات، يرجى الانتظار لحظات والمحاولة مجدداً.'
+        : 'The analysis engine is experiencing high demand. Please wait a moment and retry.';
+    }
+    if (err.code === 'TIMEOUT' || err.code === 'AI_TIMEOUT' || err.status === 504) {
+      return isAr
+        ? 'استغرق التحليل وقتاً أطول من المعتاد. يرجى المحاولة مجدداً.'
+        : 'Analysis took longer than expected. Please try again.';
+    }
+    if (
+      err.code === 'ENDPOINT_UNAVAILABLE' ||
+      err.code === 'ENDPOINT_NOT_FOUND' ||
+      err.code === 'NETWORK_ERROR' ||
+      err.code === 'AI_PROVIDER_ERROR' ||
+      err.code === 'INTERNAL_SERVER_ERROR' ||
+      err.code === 'SERVER_ERROR' ||
+      err.status === 404 ||
+      err.status >= 500 ||
+      err.status === 0
+    ) {
+      return isAr
+        ? 'تعذر الاتصال بمحرك التحليل، يرجى المحاولة مجدداً.'
+        : 'Unable to connect to the analysis engine. Please try again.';
+    }
   }
-  if (err instanceof Error && err.message) {
-    return err.message;
-  }
-  return language === 'ar'
-    ? 'حدث خطأ غير متوقع أثناء الاتصال بخدمة التحليل.'
-    : 'Unexpected error while contacting the AI analysis service.';
+
+  return isAr
+    ? 'تعذر الاتصال بمحرك التحليل، يرجى المحاولة مجدداً.'
+    : 'Unable to connect to the analysis engine. Please try again.';
 }
 
 export async function detectChartMetadataViaServer(params: {
@@ -216,6 +270,8 @@ export async function detectChartMetadataViaServer(params: {
   const res = await apiFetch<{ detected: ChartRecognizedInfo }>('/api/ai/detect-chart', {
     method: 'POST',
     body: JSON.stringify(params),
+    timeoutMs: 20_000,
+    retries: 1,
   });
   return res.detected;
 }
@@ -228,6 +284,7 @@ export async function runChartVisionAnalysisViaServer(params: {
   confirmedTimeframe?: Timeframe | '';
   tradingStyle: SpotTradingStyle;
   language: Language;
+  signal?: AbortSignal;
 }): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
   return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze-image', {
     method: 'POST',
@@ -240,6 +297,9 @@ export async function runChartVisionAnalysisViaServer(params: {
       tradingStyle: params.tradingStyle,
       language: params.language,
     }),
+    timeoutMs: 55_000,
+    retries: 1,
+    signal: params.signal,
   });
 }
 
@@ -248,6 +308,7 @@ export async function runMarketAnalysisViaServer(params: {
   timeframe: Timeframe;
   tradingStyle: SpotTradingStyle;
   language: Language;
+  signal?: AbortSignal;
 }): Promise<{ report: AiAnalysisReport; quota?: BrowserAiQuota }> {
   return apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze', {
     method: 'POST',
@@ -257,5 +318,8 @@ export async function runMarketAnalysisViaServer(params: {
       tradingStyle: params.tradingStyle,
       language: params.language,
     }),
+    timeoutMs: 45_000,
+    retries: 1,
+    signal: params.signal,
   });
 }
