@@ -272,7 +272,7 @@ export async function detectChartMetadataViaServer(params: {
     method: 'POST',
     body: JSON.stringify(params),
     timeoutMs: 20_000,
-    retries: 1,
+    retries: 0,
   });
   return res.detected;
 }
@@ -337,8 +337,8 @@ export async function runChartVisionAnalysisViaServer(params: {
     return await apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze-image', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 55_000,
-      retries: 1,
+      timeoutMs: 45_000,
+      retries: 0,
       signal: params.signal,
     });
   } catch (err) {
@@ -368,8 +368,8 @@ export async function runMarketAnalysisViaServer(params: {
     return await apiFetch<{ report: AiAnalysisReport; quota?: BrowserAiQuota }>('/api/ai/analyze', {
       method: 'POST',
       body: JSON.stringify(payload),
-      timeoutMs: 45_000,
-      retries: 1,
+      timeoutMs: 40_000,
+      retries: 0,
       signal: params.signal,
     });
   } catch (err) {

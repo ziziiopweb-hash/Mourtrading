@@ -8,7 +8,8 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const GEMINI_TIMEOUT_MS = 22_000;
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -33,6 +34,7 @@ async function callGeminiWithFallback(apiKey: string, payload: Record<string, un
         'User-Agent': 'aistudio-build',
       },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS),
     });
 
     if (res.ok) {
@@ -54,7 +56,8 @@ async function callGeminiWithFallback(apiKey: string, payload: Record<string, un
       throw Object.assign(new Error('Invalid Gemini API key'), { status: 503, code: 'SERVICE_NOT_CONFIGURED' });
     }
 
-    if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
+    // Stop immediately on 400, 401, 403, 404 — only fall back once on transient 503/429
+    if (res.status !== 503 && res.status !== 429) {
       break;
     }
   }

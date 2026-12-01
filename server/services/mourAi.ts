@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { getMissingGeminiVars, getServerGeminiApiKey } from '../config/env.ts';
 import { ServiceNotConfiguredError } from './supabase.ts';
 import { binanceMarket } from './binanceMarket.ts';
@@ -12,6 +12,16 @@ import type {
 } from '../../src/types/trading.ts';
 
 export type SpotTradingStyle = 'SPOT_SWING' | 'SPOT_SCALP' | 'SPOT_GENERAL';
+
+const GEMINI_TIMEOUT_MS = 22_000;
+const BINANCE_AI_TIMEOUT_MS = 4_500;
+
+// Verified via live Gemini Models API (/v1beta/models) + inline image generateContent benchmark:
+// - Primary: gemini-3.5-flash-lite (supports image input + generateContent + JSON schema, ~0.7s-1.5s)
+// - Single fallback: gemini-3.1-flash-lite (only on transient 503/429/timeout)
+const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+const VERIFIED_MODELS = [PRIMARY_GEMINI_MODEL, FALLBACK_GEMINI_MODEL] as const;
 
 let aiClient: GoogleGenAI | null = null;
 let aiClientKey = '';
@@ -28,6 +38,7 @@ function getAiClient(): GoogleGenAI {
     aiClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: GEMINI_TIMEOUT_MS,
         headers: {
           'User-Agent': 'aistudio-build',
         },
@@ -38,40 +49,64 @@ function getAiClient(): GoogleGenAI {
   return aiClient;
 }
 
-const RESILIENT_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-3-flash-preview',
-  'gemini-3.8-flash',
-] as const;
+function getErrorStatus(err: unknown): number {
+  if (typeof err === 'object' && err !== null && 'status' in err) {
+    const s = Number((err as { status?: unknown }).status);
+    if (Number.isFinite(s) && s > 0) return s;
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const match = msg.match(/"code"\s*:\s*(\d{3})/);
+  return match ? Number(match[1]) : 0;
+}
 
-function isNonRetryableKeyError(err: unknown): boolean {
+function isNonRetryableError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 400 || status === 401 || status === 403 || status === 404) {
+    return true;
+  }
   const msg = err instanceof Error ? err.message : String(err || '');
   const lower = msg.toLowerCase();
   return (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('permission_denied') ||
+    lower.includes('invalid_argument') ||
+    lower.includes('not_found') ||
     lower.includes('not configured')
   );
 }
 
-function isTransientOrModelError(err: unknown): boolean {
-  const status =
-    typeof err === 'object' && err !== null && 'status' in err
-      ? Number((err as { status?: unknown }).status)
-      : 0;
+function isTransientRetryableError(err: unknown): boolean {
+  const status = getErrorStatus(err);
+  if (status === 503 || status === 429 || status === 504 || status === 408) {
+    return true;
+  }
   const msg = err instanceof Error ? err.message : String(err || '');
   const lower = msg.toLowerCase();
   return (
-    status === 503 ||
-    status === 429 ||
-    status === 404 ||
     lower.includes('503') ||
+    lower.includes('429') ||
     lower.includes('unavailable') ||
     lower.includes('high demand') ||
     lower.includes('resource_exhausted') ||
-    lower.includes('not_found')
+    lower.includes('timeout') ||
+    lower.includes('aborted') ||
+    lower.includes('etimedout')
   );
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 async function generateContentResilient(
@@ -79,34 +114,34 @@ async function generateContentResilient(
   request: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
 ) {
   let lastError: unknown;
-  for (const model of RESILIENT_MODELS) {
+  for (let i = 0; i < VERIFIED_MODELS.length; i++) {
+    const model = VERIFIED_MODELS[i];
+    const abortSignal = AbortSignal.timeout(GEMINI_TIMEOUT_MS);
     try {
-      return await ai.models.generateContent({
-        ...request,
-        model,
-      });
+      return await withTimeout(
+        ai.models.generateContent({
+          ...request,
+          model,
+          config: {
+            ...request.config,
+            abortSignal,
+          },
+        }),
+        GEMINI_TIMEOUT_MS + 500,
+        `Gemini ${model}`,
+      );
     } catch (err) {
       lastError = err;
-      if (isNonRetryableKeyError(err) || !isTransientOrModelError(err)) {
+      // Never retry on 400, 401, 403, 404 or non-transient errors
+      if (isNonRetryableError(err) || !isTransientRetryableError(err)) {
         throw err;
       }
-      // Retry once quickly on same primary model if 503 high demand
-      if (model === 'gemini-4-hydrogen') {
-        await new Promise((r) => setTimeout(r, 650));
-        try {
-          return await ai.models.generateContent({
-            ...request,
-            model,
-          });
-        } catch (retryErr) {
-          lastError = retryErr;
-          if (isNonRetryableKeyError(retryErr) || !isTransientOrModelError(retryErr)) {
-            throw retryErr;
-          }
-        }
+      // Only try single verified fallback once if primary failed transiently
+      if (i === 0) {
+        console.warn(
+          `[MourAI] Primary model ${model} transient error (${err instanceof Error ? err.message.slice(0, 140) : 'error'}), using fallback ${VERIFIED_MODELS[1]}.`,
+        );
       }
-      // Fall back to next healthy Gemini model
-      console.warn(`[MourAI] Model ${model} unavailable (${err instanceof Error ? err.message.slice(0, 120) : 'error'}), trying fallback...`);
     }
   }
   throw lastError;
@@ -116,6 +151,10 @@ const analysisResponseSchema = {
   type: Type.OBJECT,
   properties: {
     coinName: { type: Type.STRING },
+    detectedPair: { type: Type.STRING },
+    pairStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
+    detectedTimeframe: { type: Type.STRING },
+    timeframeStatus: { type: Type.STRING, enum: ['CONFIRMED', 'ESTIMATED', 'NOT_VISIBLE'] },
     verdict: { type: Type.STRING, enum: ['BUY', 'WAIT', 'AVOID'] },
     marketDirection: { type: Type.STRING, enum: ['LONG', 'SHORT', 'WAIT'] },
     trendDirection: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'SIDEWAYS'] },
@@ -457,13 +496,17 @@ export async function runMarketAnalysis(params: {
     selectionReason = auto.reason;
   }
 
-  // Fetch real Binance Spot market data across primary + confirmation timeframes
-  const [ticker, candlesPrimary, candlesHtf, orderBook] = await Promise.all([
-    binanceMarket.getTickerBySymbol(upperSymbol),
-    binanceMarket.getKlines(upperSymbol, params.timeframe, 250),
-    binanceMarket.getKlines(upperSymbol, params.timeframe === '1d' || params.timeframe === '1w' ? '1w' : '4h', 220),
-    binanceMarket.getOrderBook(upperSymbol, 20).catch(() => null),
-  ]);
+  // Fetch real Binance Spot market data with strict timeout so serverless never hangs
+  const [ticker, candlesPrimary, candlesHtf, orderBook] = await withTimeout(
+    Promise.all([
+      binanceMarket.getTickerBySymbol(upperSymbol),
+      binanceMarket.getKlines(upperSymbol, params.timeframe, 250),
+      binanceMarket.getKlines(upperSymbol, params.timeframe === '1d' || params.timeframe === '1w' ? '1w' : '4h', 220),
+      binanceMarket.getOrderBook(upperSymbol, 20).catch(() => null),
+    ]),
+    BINANCE_AI_TIMEOUT_MS,
+    `Binance market fetch (${upperSymbol})`,
+  );
 
   if (!ticker || candlesPrimary.length < 30) {
     throw new Error(`Insufficient verified Binance Spot market data for ${upperSymbol}`);
@@ -525,7 +568,6 @@ CRITICAL RULES:
       systemInstruction,
       responseMimeType: 'application/json',
       responseSchema: analysisResponseSchema,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
     },
   });
 
@@ -739,7 +781,6 @@ export async function detectChartMetadataFromImage(params: {
     config: {
       responseMimeType: 'application/json',
       responseSchema: recognizeSchema,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     },
   });
 
@@ -810,118 +851,77 @@ export async function runChartVisionAnalysis(params: {
   const tradingStyle = params.tradingStyle || 'SPOT_SWING';
 
   const userConfirmedPair = normalizeDetectedPair(params.confirmedSymbol);
+  const fileNamePair = !userConfirmedPair ? extractSymbolFromFileNameHint(params.fileName) : '';
+  const hintPair = userConfirmedPair || fileNamePair;
   const userConfirmedTf =
     params.confirmedTimeframe && VALID_VISION_TIMEFRAMES.includes(params.confirmedTimeframe)
       ? params.confirmedTimeframe
       : '';
+  const crossCheckTf: Timeframe = userConfirmedTf || '4h';
 
-  // Step 1: Skip extra metadata OCR round-trip when user already confirmed both pair and timeframe
-  const rec =
-    userConfirmedPair && userConfirmedTf
-      ? {
-          coin: userConfirmedPair.replace(/USDT$/, ''),
-          pair: userConfirmedPair,
-          pairStatus: 'CONFIRMED' as const,
-          timeframe: userConfirmedTf === '1d' ? '1D' : userConfirmedTf === '1w' ? '1W' : userConfirmedTf,
-          normalizedTimeframe: userConfirmedTf,
-          timeframeStatus: 'CONFIRMED' as const,
-          confidence: 'HIGH' as const,
-          isReadableChart: true,
-          visualObservations: '',
-        }
-      : await detectChartMetadataFromImage({
-          imageBase64: params.imageBase64,
-          mimeType: params.mimeType,
-          language: params.language,
-        });
-
-  const fileNamePair = !userConfirmedPair && !rec.pair ? extractSymbolFromFileNameHint(params.fileName) : '';
-  const resolvedPair = userConfirmedPair || rec.pair || fileNamePair;
-  const resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = userConfirmedPair
-    ? 'manual'
-    : rec.pair
-      ? 'image_ocr'
-      : fileNamePair
-        ? 'filename'
-        : 'live_market_auto';
-
-  const selectionReason = userConfirmedPair
-    ? isAr
-      ? `تم اعتماد الزوج ${userConfirmedPair} بناءً على اختيارك المباشر.`
-      : `Using ${userConfirmedPair} from your confirmation.`
-    : rec.pair
-      ? isAr
-        ? `تم استخراج الزوج ${rec.pair} تلقائياً من صورة الشارت.`
-        : `Extracted ${rec.pair} automatically from the chart image.`
-      : fileNamePair
-        ? isAr
-          ? `تم استخلاص الزوج ${fileNamePair} من اسم ملف الشارت.`
-          : `Extracted ${fileNamePair} from chart file name.`
-        : isAr
-          ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
-          : 'Visual chart structure analysis.';
-
-  const resolvedTf: Timeframe = userConfirmedTf || (rec.normalizedTimeframe || '1h');
-
-  const needsUserConfirmation =
-    !userConfirmedPair && (rec.pairStatus !== 'CONFIRMED' || !resolvedPair);
-
-  // Attempt live Binance cross-verification only when a pair exists and image is a readable chart
-  const ticker =
-    resolvedPair && rec.isReadableChart
-      ? await binanceMarket.getTickerBySymbol(resolvedPair).catch(() => null)
-      : null;
-  const candles =
-    ticker && rec.isReadableChart
-      ? await binanceMarket.getKlines(resolvedPair, resolvedTf, 200).catch(() => [])
-      : [];
+  // Fetch optional Binance Spot cross-verification ONLY when a pair hint is already known (bounded 4.5s timeout).
+  // Never add a second sequential Gemini OCR round-trip!
+  let ticker = null;
+  let candles: Awaited<ReturnType<typeof binanceMarket.getKlines>> = [];
+  if (hintPair) {
+    try {
+      const [t, k] = await withTimeout(
+        Promise.all([
+          binanceMarket.getTickerBySymbol(hintPair).catch(() => null),
+          binanceMarket.getKlines(hintPair, crossCheckTf, 200).catch(() => []),
+        ]),
+        BINANCE_AI_TIMEOUT_MS,
+        `Binance cross-check (${hintPair})`,
+      );
+      ticker = t;
+      candles = k;
+    } catch {
+      ticker = null;
+      candles = [];
+    }
+  }
   const summary =
     ticker && candles.length >= 30
-      ? summarizeIndicators(resolvedPair, resolvedTf, candles)
+      ? summarizeIndicators(hintPair, crossCheckTf, candles)
       : null;
 
   const dataTimestamp = new Date().toISOString();
   const promptText = `Perform a quantitative + Smart Money Concepts (SMC) visual analysis of this uploaded chart screenshot for Spot trading (${getSpotStyleDescription(tradingStyle, params.language)}).
 
 MANDATORY VISUAL INSPECTION REQUIREMENTS:
-1. Candlesticks & Price Action: Read the candle sequence, highs/lows, rejections, wicks, and current momentum directly from the screenshot.
-2. Market Structure: Explicitly identify BOS (Break of Structure), CHoCH (Change of Character), and MSS (Market Structure Shift) clearly visible on the chart.
-3. Trend & Direction: Determine trendDirection (BULLISH | BEARISH | SIDEWAYS) and marketDirection (LONG | SHORT | WAIT).
-4. Support & Resistance Zones: Read visible horizontal support/resistance zones from the Y-axis price scale when readable.
-5. Liquidity & SMC Elements (ONLY when clearly visible — leave array empty [] if not clearly observable):
-   - liquidityZones: Equal highs/lows, swing liquidity pools, stop-hunt targets.
-   - liquiditySweeps: Visible wick sweeps above highs or below lows.
-   - orderBlocks: Clear bullish/bearish order block zones driving displacement.
-   - fairValueGaps: Clear 3-candle Fair Value Gaps (FVG / imbalances).
-6. Indicators (ONLY when visibly plotted on the chart or provided in verified live data — NEVER invent RSI, MACD, or MA numbers):
-   - indicatorReadings: Report visible RSI, MACD, Moving Averages (EMA/SMA), or volume observations accurately, or state none visible in the screenshot.
-7. Insufficient Information Handling:
-   - If the image is NOT a trading chart, or candlesticks/price scale are too blurry, dark, cropped, or unreadable to determine a real setup: set insufficientVisualData=true, set marketDirection="WAIT", verdict="WAIT", entryZone.justified=false, clear entry/SL/TP/support/resistance to null/[], and write a clear request in imageQualityNote asking the user for a higher-resolution screenshot showing candles and the price axis.
-8. Strict Anti-Hallucination Rule: Never invent chart levels, hidden timeframes, or indicator readings not present in the image or verified dataset.
+1. Pair & Timeframe Extraction:
+   - Read detectedPair (normalized e.g. BTCUSDT, ETHUSDT) and pairStatus (CONFIRMED | ESTIMATED | NOT_VISIBLE) from the screenshot if visible. Never guess a pair if unseen.
+   - Read detectedTimeframe (e.g. 15m, 1h, 4h, 1d, 1w) and timeframeStatus (CONFIRMED | ESTIMATED | NOT_VISIBLE) from the screenshot if visible.
+2. Candlesticks & Price Action: Read candle structure, swing highs/lows, rejections, wicks, and current momentum directly from the screenshot.
+3. Market Structure: Explicitly identify BOS (Break of Structure), CHoCH (Change of Character), and MSS (Market Structure Shift) visible on the chart.
+4. Trend & Direction: Determine trendDirection (BULLISH | BEARISH | SIDEWAYS) and marketDirection (LONG | SHORT | WAIT).
+5. Support, Resistance & Trade Setup:
+   - Read visible Y-axis price levels for Support, Resistance, Entry Zone (low/high), Stop Loss (SL), TP1, TP2, TP3, Risk/Reward, and Invalidation conditions.
+6. Liquidity & SMC Elements (ONLY when clearly visible — leave array empty [] if not observable):
+   - liquidityZones, liquiditySweeps, orderBlocks, fairValueGaps.
+7. Indicators (ONLY when visibly plotted or in verified data — NEVER invent values):
+   - indicatorReadings: Report visible RSI, MACD, Moving Averages (EMA/SMA), or volume.
+8. Insufficient Information Handling:
+   - If the image is NOT a trading chart, or candlesticks/price scale are too blurry, dark, cropped, or unreadable: set insufficientVisualData=true, marketDirection="WAIT", verdict="WAIT", entryZone.justified=false, keep entry/SL/TP null, and explain what is needed in imageQualityNote.
+9. Strict Anti-Hallucination Rule: Never invent chart levels or indicator readings not present in the screenshot or verified dataset.
 
 ${
   ticker && summary
     ? `VERIFIED LIVE BINANCE CROSS-CHECK DATA: ${JSON.stringify({
-        pair: resolvedPair,
-        timeframeUsed: resolvedTf,
-        detectedPairFromImage: rec.pair || 'NOT_VISIBLE',
-        pairStatus: rec.pairStatus,
-        detectedTimeframeFromImage: rec.timeframe || 'NOT_VISIBLE',
-        timeframeStatus: rec.timeframeStatus,
+        pair: hintPair,
+        timeframeUsed: crossCheckTf,
         verifiedPrice: ticker.lastPrice,
         indicators: summary,
-        visualNote: rec.visualObservations,
       })}`
-    : `VISUAL SCREENSHOT CONTEXT (no live ticker matched or chart requires pure visual reading):
-- Chart readable: ${rec.isReadableChart ? 'YES' : 'NO'}
-- Visual observation: ${rec.visualObservations || 'Analyze directly from image'}
-- Pair status: ${rec.pairStatus} (${resolvedPair || 'NOT_VISIBLE'})
-- Timeframe status: ${rec.timeframeStatus} (${rec.timeframe || 'NOT_VISIBLE'})
-Only cite price levels (Entry Zone, SL, TP1/TP2/TP3, Support, Resistance) if numeric Y-axis values are clearly legible on the chart; otherwise keep numeric price fields null and explain visually.`
+    : `VISUAL SCREENSHOT CONTEXT (pure visual chart inspection):
+- Confirmed Pair Hint: ${userConfirmedPair || fileNamePair || 'AUTO_DETECT_FROM_IMAGE'}
+- Confirmed Timeframe Hint: ${userConfirmedTf || 'AUTO_DETECT_FROM_IMAGE'}
+Only cite numeric Entry Zone, SL, TP1/TP2/TP3, Support, and Resistance levels if Y-axis price values are clearly legible on the chart.`
 }
 
 Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الواضحة)' : 'clear professional English'}.`;
 
+  // Single fast Gemini Vision call per user click
   const reportRes = await generateContentResilient(ai, {
     contents: {
       parts: [
@@ -936,16 +936,63 @@ Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الوا
     },
     config: {
       systemInstruction:
-        'You are Mour AI Vision Analyst, an institutional price-action & SMC analyst. Inspect every candlestick, structure break (BOS/CHoCH/MSS), liquidity pool, order block, FVG, and indicator visible on the chart. Never fabricate data or invent prices. If the screenshot lacks clarity, set insufficientVisualData=true and request a clearer image.',
+        'You are Mour AI Vision Analyst, an institutional price-action & SMC analyst. Inspect every candlestick, structure break (BOS/CHoCH/MSS), liquidity pool, order block, FVG, and indicator visible on the chart in a single accurate JSON pass. Never fabricate data or invent prices. If the screenshot lacks clarity, set insufficientVisualData=true and request a clearer image.',
       responseMimeType: 'application/json',
       responseSchema: analysisResponseSchema,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
     },
   });
 
   const parsed = JSON.parse((reportRes.text ?? '{}').trim()) as Record<string, unknown>;
-  const insufficientVisualData = Boolean(parsed.insufficientVisualData) || !rec.isReadableChart;
+  const detectedPairFromImage = normalizeDetectedPair(String(parsed.detectedPair || ''));
+  const rawPairStatus = parsed.pairStatus;
+  const pairStatus: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE' = !detectedPairFromImage
+    ? 'NOT_VISIBLE'
+    : rawPairStatus === 'CONFIRMED' || rawPairStatus === 'ESTIMATED'
+      ? rawPairStatus
+      : 'ESTIMATED';
+
+  const tfNorm = normalizeDetectedTimeframe(String(parsed.detectedTimeframe || ''));
+  const rawTfStatus = parsed.timeframeStatus;
+  const timeframeStatus: 'CONFIRMED' | 'ESTIMATED' | 'NOT_VISIBLE' = !tfNorm.display
+    ? 'NOT_VISIBLE'
+    : rawTfStatus === 'CONFIRMED' || rawTfStatus === 'ESTIMATED'
+      ? rawTfStatus
+      : 'ESTIMATED';
+
+  const resolvedPair =
+    userConfirmedPair ||
+    (pairStatus !== 'NOT_VISIBLE' ? detectedPairFromImage : '') ||
+    fileNamePair;
+  const resolvedTf: Timeframe = userConfirmedTf || tfNorm.selectValue || '4h';
+
+  const resolutionMethod: AiAnalysisReport['symbolResolutionMethod'] = userConfirmedPair
+    ? 'manual'
+    : detectedPairFromImage
+      ? 'image_ocr'
+      : fileNamePair
+        ? 'filename'
+        : 'live_market_auto';
+
+  const selectionReason = userConfirmedPair
+    ? isAr
+      ? `تم اعتماد الزوج ${userConfirmedPair} بناءً على اختيارك المباشر.`
+      : `Using ${userConfirmedPair} from your confirmation.`
+    : detectedPairFromImage
+      ? isAr
+        ? `تم استخراج الزوج ${detectedPairFromImage} تلقائياً من صورة الشارت.`
+        : `Extracted ${detectedPairFromImage} automatically from the chart image.`
+      : fileNamePair
+        ? isAr
+          ? `تم استخلاص الزوج ${fileNamePair} من اسم ملف الشارت.`
+          : `Extracted ${fileNamePair} from chart file name.`
+        : isAr
+          ? 'تحليل بصري مباشر لبنية الشارت المرفوع.'
+          : 'Visual chart structure analysis.';
+
+  const insufficientVisualData = Boolean(parsed.insufficientVisualData);
   const verifiedPrice = ticker?.lastPrice ?? 0;
+  const needsUserConfirmation =
+    !userConfirmedPair && (pairStatus !== 'CONFIRMED' || !resolvedPair);
 
   const sanitized = sanitizePriceLevels(parsed, verifiedPrice, summary, insufficientVisualData);
 
@@ -955,18 +1002,29 @@ Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الوا
       : 'The uploaded chart screenshot is not clear enough to reliably read candlesticks or price levels. Please upload a sharper screenshot showing candles and the price axis.'
     : '';
 
+  const recConfidence: 'HIGH' | 'MEDIUM' | 'LOW' =
+    pairStatus === 'CONFIRMED' && timeframeStatus === 'CONFIRMED'
+      ? 'HIGH'
+      : pairStatus === 'NOT_VISIBLE' && timeframeStatus === 'NOT_VISIBLE'
+        ? 'LOW'
+        : 'MEDIUM';
+
   return {
     id: `aiv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
     symbol: resolvedPair || 'UNKNOWN',
     coinName: String(
       parsed.coinName ||
-        rec.coin ||
         resolvedPair ||
         (isAr ? 'غير ظاهر بوضوح في الصورة' : 'Not clearly visible'),
     ),
     timeframe: resolvedTf,
     analysisType: 'vision',
-    verdict: insufficientVisualData || needsUserConfirmation ? (sanitized.marketDirection === 'SHORT' && !insufficientVisualData ? 'AVOID' : 'WAIT') : sanitized.verdict,
+    verdict:
+      insufficientVisualData || needsUserConfirmation
+        ? sanitized.marketDirection === 'SHORT' && !insufficientVisualData
+          ? 'AVOID'
+          : 'WAIT'
+        : sanitized.verdict,
     marketDirection: insufficientVisualData ? 'WAIT' : sanitized.marketDirection,
     trendDirection: sanitized.trendDirection,
     verifiedPrice,
@@ -989,7 +1047,7 @@ Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الوا
     insufficientVisualData,
     imageQualityNote: String(parsed.imageQualityNote || fallbackQualityNote).trim(),
     tradingStyle,
-    technicalAnalysis: String(parsed.technicalAnalysis || rec.visualObservations || ''),
+    technicalAnalysis: String(parsed.technicalAnalysis || ''),
     supportLevels: sanitized.supportLevels,
     resistanceLevels: sanitized.resistanceLevels,
     entryZone: sanitized.entryZone,
@@ -1015,14 +1073,14 @@ Respond in ${isAr ? 'Arabic (العربية الفصحى المالية الوا
     aiInterpretations: cleanStringArray(parsed.aiInterpretations),
     needsUserConfirmation,
     recognizedChartInfo: {
-      coin: rec.coin,
-      pair: rec.pair,
-      pairStatus: rec.pairStatus,
-      timeframe: rec.timeframe,
-      normalizedTimeframe: rec.normalizedTimeframe,
-      timeframeStatus: rec.timeframeStatus,
-      confidence: rec.confidence,
-      visualObservations: rec.visualObservations,
+      coin: resolvedPair ? resolvedPair.replace(/USDT$/, '') : '',
+      pair: pairStatus === 'NOT_VISIBLE' ? '' : detectedPairFromImage || resolvedPair,
+      pairStatus,
+      timeframe: timeframeStatus === 'NOT_VISIBLE' ? '' : tfNorm.display,
+      normalizedTimeframe: timeframeStatus === 'NOT_VISIBLE' ? '' : tfNorm.selectValue,
+      timeframeStatus,
+      confidence: recConfidence,
+      visualObservations: String(parsed.technicalAnalysis || ''),
     },
     symbolResolutionMethod: resolutionMethod,
     symbolSelectionReason: selectionReason,

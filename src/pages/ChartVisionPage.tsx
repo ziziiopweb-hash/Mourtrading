@@ -13,7 +13,6 @@ import {
 import { AiReportView } from '../components/AiReportView.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import {
-  detectChartMetadataViaServer,
   extractMetadataFromFileName,
   formatAiError,
   getBrowserAiQuota,
@@ -153,12 +152,12 @@ export function ChartVisionPage() {
     }
   };
 
-  const runAutoDetection = async (
-    base64: string,
-    imgMime: 'image/png' | 'image/jpeg' | 'image/webp',
-    fileName?: string,
-  ) => {
+  const runAutoDetection = (_base64: string, _imgMime: 'image/png' | 'image/jpeg' | 'image/webp', fileName?: string) => {
+    const seq = ++detectSeqRef.current;
+    setDetecting(false);
+    setDetectWarning(null);
     const fileHint = extractMetadataFromFileName(fileName);
+    if (seq !== detectSeqRef.current) return;
     if (fileHint.pair || fileHint.timeframe) {
       applyDetectedMetadata({
         coin: fileHint.pair ? fileHint.pair.replace(/USDT$/, '') : '',
@@ -169,31 +168,6 @@ export function ChartVisionPage() {
         timeframeStatus: fileHint.timeframe ? 'ESTIMATED' : 'NOT_VISIBLE',
         confidence: fileHint.pair ? 'MEDIUM' : 'LOW',
       });
-    }
-
-    if (!user) {
-      return;
-    }
-
-    const seq = ++detectSeqRef.current;
-    setDetecting(true);
-    setDetectWarning(null);
-    try {
-      const detected = await detectChartMetadataViaServer({
-        imageBase64: base64,
-        mimeType: imgMime,
-        language,
-      });
-      if (seq !== detectSeqRef.current) return;
-      if (detected.pair || detected.normalizedTimeframe) {
-        applyDetectedMetadata(detected);
-      }
-    } catch {
-      // Fall back quietly to filename hint or manual confirmation without blocking upload
-    } finally {
-      if (seq === detectSeqRef.current) {
-        setDetecting(false);
-      }
     }
   };
 
@@ -247,7 +221,7 @@ export function ChartVisionPage() {
       }
       setPreviewUrl(dataUrl);
       setImageBase64(base64);
-      void runAutoDetection(base64, nextMime, file.name);
+      runAutoDetection(base64, nextMime, file.name);
     };
     reader.readAsDataURL(file);
   };

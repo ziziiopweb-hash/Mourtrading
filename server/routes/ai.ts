@@ -162,12 +162,27 @@ function classifyGeminiFailure(err: unknown): { status: number; code: string; er
     lower.includes('missing environment variable') ||
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
-    lower.includes('invalid api key')
+    lower.includes('invalid api key') ||
+    lower.includes('permission_denied')
   ) {
     return {
       status: 503,
       code: 'SERVICE_NOT_CONFIGURED',
       error: 'AI analysis service requires valid GEMINI_API_KEY configuration.',
+    };
+  }
+  if (lower.includes('404') || lower.includes('not_found')) {
+    return {
+      status: 502,
+      code: 'AI_MODEL_UNAVAILABLE',
+      error: 'Configured AI model is currently unavailable for this API key.',
+    };
+  }
+  if (lower.includes('400') || lower.includes('invalid_argument')) {
+    return {
+      status: 400,
+      code: 'INVALID_IMAGE',
+      error: 'Unable to process the uploaded chart image with the AI model.',
     };
   }
   if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
@@ -184,7 +199,7 @@ function classifyGeminiFailure(err: unknown): { status: number; code: string; er
       error: 'AI model is temporarily under high load. Please retry.',
     };
   }
-  if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('econnreset') || lower.includes('abort')) {
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('etimedout') || lower.includes('econnreset') || lower.includes('abort')) {
     return {
       status: 504,
       code: 'AI_TIMEOUT',

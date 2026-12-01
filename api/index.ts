@@ -11,6 +11,8 @@ function getApp() {
   return cachedApp;
 }
 
+export const maxDuration = 60;
+
 export default function handler(req: IncomingMessage, res: ServerResponse) {
   const app = getApp();
   return app(req, res);
