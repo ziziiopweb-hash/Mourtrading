@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useUser } from '@clerk/react';
+import { useUser } from '../lib/safeClerk.tsx';
 import { Bot, Briefcase, Calculator, CheckCircle2, Signal, Star, TrendingDown, TrendingUp } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { isAdminClerkUser } from '../lib/adminAuth.ts';

@@ -24,7 +24,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { Show, UserButton, useUser } from '@clerk/react';
+import { Show, UserButton, useUser } from '../lib/safeClerk.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 import { isAdminClerkUser } from '../lib/adminAuth.ts';
 import { fetchAdminProSubscribers, subscribeToProRealtime } from '../lib/proService.ts';
@@ -46,6 +46,9 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
     wsConnected,
     unreadCount,
     announcement,
+    activeNewsToast,
+    dismissNewsToast,
+    markNotificationRead,
   } = useApp();
   const { isLoaded, isSignedIn, user: clerkUser } = useUser();
   const hasAdminMetadata = Boolean(
@@ -252,20 +255,21 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
               <span>{language === 'ar' ? 'EN' : 'العربية'}</span>
             </button>
 
+            <button
+              onClick={() => go('/notifications')}
+              className="relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-white/10 bg-[#0D131F] text-slate-300 hover:text-[#E5C158] cursor-pointer shrink-0"
+              aria-label={t.nav.notifications}
+            >
+              <Bell className="w-4 h-4" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -end-1 px-1 min-w-[16px] h-4 rounded-full bg-[#D4AF37] text-[#070A0F] text-[10px] font-mono-num font-bold flex items-center justify-center">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+
             {user ? (
               <>
-                <button
-                  onClick={() => go('/notifications')}
-                  className="relative min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg border border-white/10 bg-[#0D131F] text-slate-300 hover:text-[#E5C158] cursor-pointer shrink-0"
-                  aria-label={t.nav.notifications}
-                >
-                  <Bell className="w-4 h-4" />
-                  {unreadCount > 0 && (
-                    <span className="absolute -top-1 -end-1 px-1 min-w-[16px] h-4 rounded-full bg-[#D4AF37] text-[#070A0F] text-[10px] font-mono-num font-bold flex items-center justify-center">
-                      {unreadCount}
-                    </span>
-                  )}
-                </button>
                 {clerkActive && (
                   <Show when="signed-in">
                     <div className="flex items-center shrink-0">
@@ -314,6 +318,51 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
           {children}
         </main>
         <OfflineIndicator />
+
+        {/* Live 'News · أبرز تطورات السوق' Toast Banner */}
+        {activeNewsToast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed top-20 end-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl bg-[#0B1324]/95 backdrop-blur-md border border-[#D4AF37]/55 shadow-[0_14px_38px_rgba(0,0,0,0.75)] p-3.5 space-y-2"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-7 h-7 rounded-lg bg-[#D4AF37]/15 border border-[#D4AF37]/40 flex items-center justify-center shrink-0">
+                  <Newspaper className="w-4 h-4 text-[#F2C95D]" />
+                </div>
+                <span className="text-xs font-extrabold text-[#F2C95D] truncate">
+                  {activeNewsToast.title}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={dismissNewsToast}
+                className="p-1 rounded-lg text-slate-400 hover:text-white cursor-pointer shrink-0"
+                aria-label={language === 'ar' ? 'إغلاق الإشعار' : 'Dismiss alert'}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-200 leading-relaxed line-clamp-3">
+              {activeNewsToast.message}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  markNotificationRead(activeNewsToast.id);
+                  const dest = activeNewsToast.targetPath || '/news';
+                  dismissNewsToast();
+                  go(dest);
+                }}
+                className="px-3 py-1.5 rounded-lg mour-gold-btn text-[#070A0F] text-[11px] font-bold cursor-pointer"
+              >
+                {language === 'ar' ? 'عرض تطورات السوق' : 'Open Market News'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Mobile Slide-out Drawer (Full Access to Account, Language, Pro, & All Pages) */}

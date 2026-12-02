@@ -29,7 +29,7 @@ if (rootEl) {
       'max-width:560px;width:100%;background:#0D131F;border:1px solid rgba(239,68,68,0.5);border-radius:16px;padding:24px;';
     const h2 = document.createElement('h2');
     h2.style.cssText = 'color:#EF4444;margin:0 0 12px 0;font-size:18px;';
-    h2.textContent = 'MourTrading Initialization Error';
+    h2.textContent = 'MouriTrading Initialization Error';
     const p = document.createElement('p');
     p.style.cssText = 'color:#E2E8F0;margin:0;font-size:13px;word-break:break-word;';
     p.textContent = msg;

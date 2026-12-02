@@ -12,7 +12,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
-import { useUser } from '@clerk/react';
+import { useUser } from '../lib/safeClerk.tsx';
 import { ProRequestsAdminPanel } from '../components/ProRequestsAdminPanel.tsx';
 import {
   AdminSignalRowActions,

@@ -34,6 +34,31 @@ interface LessonTopic {
 
 const LESSONS: LessonTopic[] = [
   {
+    id: 'swings-hl',
+    category: 'priceAction',
+    titleAr: 'تحديد وفهم عمل القاع والقمة (Swing Highs & Lows)',
+    titleEn: 'Identifying & Understanding Market Tops & Bottoms',
+    summaryAr:
+      'الأساس الأول لقراءة أي شارت: كيف تتشكل القمم والقيعان الحقيقية، وكيف تميّز بين القاع الصاعد والقمة الهابطة لتحديد اتجاه السيولة.',
+    summaryEn:
+      'The first foundation of chart reading: how real swing tops and bottoms form and sequence into bullish or bearish trends.',
+    pointsAr: [
+      'القاع (Bottom / Swing Low): منطقة طلب يتوقف عندها الهبوط وترتد الشموع للأعلى؛ تأكيده يتطلب إغلاق شمعتين إلى ثلاث أعلى منه.',
+      'القمة (Top / Swing High): ذروة سعرية يتدخل عندها البائعون؛ تظهر غالباً مع ذيل علوي وإغلاق شموع هابطة بعدها.',
+      'آلية العمل في الصعود: تشكل قاع أعلى من القاع السابق (HL) ثم اختراق القمة السابقة لتسجيل قمة أعلى (HH).',
+      'آلية العمل في الهبوط: فشل السعر في تجاوز القمة السابقة وتسجيل قمة أدنى (LH) يتبعها كسر القاع لتشكيل قاع أدنى (LL).',
+    ],
+    pointsEn: [
+      'Bottom (Swing Low): A demand reaction where selling stops and 2–3 subsequent candles confirm upward rejection.',
+      'Top (Swing High): A supply peak marked by buying exhaustion and bearish confirmation closes afterward.',
+      'Uptrend Mechanics: Higher Lows (HL) followed by Higher Highs (HH) show buyers defending pullbacks.',
+      'Downtrend Mechanics: Lower Highs (LH) followed by Lower Lows (LL) show sellers capping rallies.',
+    ],
+    ctaPath: '/charts',
+    ctaLabelAr: 'تطبيق عملي على الرسوم المتقدمة',
+    ctaLabelEn: 'Practice on Advanced Charts',
+  },
+  {
     id: 'market-structure',
     category: 'smc',
     titleAr: 'هيكل السوق: كسر القمم والقيعان (BOS & CHoCH)',
@@ -154,7 +179,7 @@ export function LearnPage() {
   const { language, navigate } = useApp();
   const isAr = language === 'ar';
   const [filter, setFilter] = useState<'all' | LessonTopic['category']>('all');
-  const [openDemoId, setOpenDemoId] = useState<LessonAnimationType>('market-structure');
+  const [openDemoId, setOpenDemoId] = useState<LessonAnimationType | null>('swings-hl');
   const DirArrow = isAr ? ArrowLeft : ArrowRight;
 
   const visibleLessons =
@@ -166,7 +191,7 @@ export function LearnPage() {
         <div className="space-y-2">
           <div className="inline-flex items-center gap-2 text-xs font-bold text-[#EAB949]">
             <GraduationCap className="w-5 h-5" />
-            <span>{isAr ? 'أكاديمية MourTrading للتداول الفوري' : 'MourTrading Spot Academy'}</span>
+            <span>{isAr ? 'أكاديمية MouriTrading للتداول الفوري' : 'MouriTrading Spot Academy'}</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#F8FAFC]">
             {isAr ? 'تعلم التحليل الفني بعروض تفاعلية متحركة' : 'Interactive Technical Analysis & Risk Academy'}
@@ -230,7 +255,7 @@ export function LearnPage() {
 
                   <button
                     type="button"
-                    onClick={() => setOpenDemoId(demoOpen ? ('none' as LessonAnimationType) : lesson.id)}
+                    onClick={() => setOpenDemoId(demoOpen ? null : lesson.id)}
                     className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
                       demoOpen
                         ? 'bg-[#D4AF37]/20 border border-[#D4AF37]/55 text-[#F2C95D]'

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useUser } from '@clerk/react';
+import { useUser } from '../lib/safeClerk.tsx';
 import {
   CheckCircle2,
   Clock,

@@ -16,13 +16,13 @@ export function PrivacyPolicyPage() {
       <div className="bg-[#0D131F] border border-white/10 rounded-xl p-6 space-y-4 text-sm text-slate-300 leading-relaxed">
         <p>
           {isAr
-            ? 'تحترم منصة MourTrading خصوصية بياناتك. نستخدم Clerk لإدارة المصادقة الآمنة والتحقق من البريد الإلكتروني وإدارة الجلسات، ونجمع بريدك الإلكتروني فقط للتحقق من الهوية وإرسال التنبيهات التي تفعلها باختيارك.'
-            : 'MourTrading respects your data privacy. We use Clerk for secure email authentication, verification, and session management, collecting your email solely for account identity and user-opted alert notifications.'}
+            ? 'تحترم منصة MouriTrading خصوصية بياناتك. نستخدم Clerk لإدارة المصادقة الآمنة والتحقق من البريد الإلكتروني وإدارة الجلسات، ونجمع بريدك الإلكتروني فقط للتحقق من الهوية وإرسال التنبيهات التي تفعلها باختيارك.'
+            : 'MouriTrading respects your data privacy. We use Clerk for secure email authentication, verification, and session management, collecting your email solely for account identity and user-opted alert notifications.'}
         </p>
         <p>
           {isAr
             ? 'لا نصل أبداً إلى حسابك الشخصي على Binance ولا نطلب مفاتيح التداول الخاصة بك أو أذونات السحب.'
-            : 'MourTrading never connects to your personal Binance exchange account or requests trading or withdrawal API keys.'}
+            : 'MouriTrading never connects to your personal Binance exchange account or requests trading or withdrawal API keys.'}
         </p>
         <p>
           {isAr
@@ -48,8 +48,8 @@ export function TermsPage() {
       <div className="bg-[#0D131F] border border-white/10 rounded-xl p-6 space-y-4 text-sm text-slate-300 leading-relaxed">
         <p>
           {isAr
-            ? 'تقدم منصة MourTrading تحليلات سوقية ومؤشرات فنية وتقارير Mour AI لأغراض المعلومات والبحث الفني فقط، ولا تشكل بأي حال من الأحوال نصيحة مالية ملزمة أو وعداً بتحقيق أرباح.'
-            : 'MourTrading provides market intelligence, calculated technical indicators, and Mour AI analytical reports strictly for informational purposes. Nothing on this platform constitutes guaranteed financial returns or investment advice.'}
+            ? 'تقدم منصة MouriTrading تحليلات سوقية ومؤشرات فنية وتقارير Mour AI لأغراض المعلومات والبحث الفني فقط، ولا تشكل بأي حال من الأحوال نصيحة مالية ملزمة أو وعداً بتحقيق أرباح.'
+            : 'MouriTrading provides market intelligence, calculated technical indicators, and Mour AI analytical reports strictly for informational purposes. Nothing on this platform constitutes guaranteed financial returns or investment advice.'}
         </p>
         <p>
           {isAr

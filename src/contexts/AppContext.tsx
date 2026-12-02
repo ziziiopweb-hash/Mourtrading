@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { ClerkFailed, ClerkProvider, useAuth, useClerk, useUser } from '@clerk/react';
 import { registerIdTokenGetter } from '../lib/api.ts';
 import { isAdminClerkUser } from '../lib/adminAuth.ts';
+import { SafeClerkStateProvider, type SafeClerkUser } from '../lib/safeClerk.tsx';
 import {
   BINANCE_PUBLIC_WS_URLS,
   fetchDirectBinanceTickers,
@@ -14,6 +15,20 @@ import {
   resolveProFromClerkMetadata,
   subscribeToProRealtime,
 } from '../lib/proService.ts';
+import {
+  buildFallbackMarketNews,
+  normalizeRawNewsItem,
+  type ClassifiedMarketNews,
+} from '../lib/marketNews.ts';
+import {
+  evaluateAndDispatchNewsNotifications,
+  loadStoredNotifications,
+  markAllStoredNotificationsRead,
+  markStoredNotificationRead,
+  NOTIFICATIONS_UPDATED_EVENT,
+  readNewsNotificationsEnabled,
+  saveNewsNotificationsEnabled,
+} from '../lib/newsNotifications.ts';
 import { getT } from '../i18n/translations.ts';
 import type {
   AppNotification,
@@ -57,6 +72,13 @@ interface AppContextValue {
   notifications: AppNotification[];
   unreadCount: number;
   refreshNotifications: () => Promise<void>;
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
+  newsNotificationsEnabled: boolean;
+  setNewsNotificationsEnabled: (enabled: boolean) => void;
+  activeNewsToast: AppNotification | null;
+  dismissNewsToast: () => void;
+  notifyNewOrImportantNews: (items: ClassifiedMarketNews[]) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -132,7 +154,14 @@ function AppStateCore({
     }
   });
 
-  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>(() =>
+    loadStoredNotifications(null),
+  );
+  const [newsNotificationsEnabled, setNewsNotificationsEnabledState] = useState<boolean>(() =>
+    readNewsNotificationsEnabled(null),
+  );
+  const [activeNewsToast, setActiveNewsToast] = useState<AppNotification | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const routeRef = useRef(route);
   routeRef.current = route;
 
@@ -171,22 +200,71 @@ function AppStateCore({
   }, []);
 
   const refreshNotifications = useCallback(async () => {
-    if (!user) {
-      setNotifications([]);
-      return;
-    }
-    try {
-      const raw = localStorage.getItem(`mourtrading_notifications_v1:${user.uid}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setNotifications(parsed as AppNotification[]);
-        }
-      }
-    } catch {
-      // Ignore storage error
-    }
+    setNotifications(loadStoredNotifications(user?.uid));
+    setNewsNotificationsEnabledState(readNewsNotificationsEnabled(user?.uid));
   }, [user]);
+
+  const markNotificationRead = useCallback(
+    (id: string) => {
+      markStoredNotificationRead(id, user?.uid);
+      setNotifications(loadStoredNotifications(user?.uid));
+    },
+    [user],
+  );
+
+  const markAllNotificationsRead = useCallback(() => {
+    markAllStoredNotificationsRead(user?.uid);
+    setNotifications(loadStoredNotifications(user?.uid));
+  }, [user]);
+
+  const setNewsNotificationsEnabled = useCallback(
+    (enabled: boolean) => {
+      saveNewsNotificationsEnabled(enabled, user?.uid);
+      setNewsNotificationsEnabledState(enabled);
+    },
+    [user],
+  );
+
+  const dismissNewsToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setActiveNewsToast(null);
+  }, []);
+
+  const showNewsToast = useCallback((notif: AppNotification) => {
+    setActiveNewsToast(notif);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setActiveNewsToast(null);
+    }, 9500);
+  }, []);
+
+  const notifyNewOrImportantNews = useCallback(
+    (items: ClassifiedMarketNews[]) => {
+      const { created, latestToast } = evaluateAndDispatchNewsNotifications(items, {
+        uid: user?.uid,
+        language,
+      });
+      if (created.length > 0) {
+        setNotifications(loadStoredNotifications(user?.uid));
+      }
+      if (latestToast) {
+        showNewsToast(latestToast);
+      }
+    },
+    [user?.uid, language, showNewsToast],
+  );
+
+  useEffect(() => {
+    const syncNotifs = () => {
+      setNotifications(loadStoredNotifications(user?.uid));
+      setNewsNotificationsEnabledState(readNewsNotificationsEnabled(user?.uid));
+    };
+    window.addEventListener(NOTIFICATIONS_UPDATED_EVENT, syncNotifs);
+    return () => window.removeEventListener(NOTIFICATIONS_UPDATED_EVENT, syncNotifs);
+  }, [user?.uid]);
 
   const refreshSession = useCallback(async () => {
     setAuthLoading(true);
@@ -288,10 +366,69 @@ function AppStateCore({
   }, [clerkSignedIn, clerkEmail, refreshSession]);
 
   useEffect(() => {
-    if (user) {
-      refreshNotifications();
-    }
+    void refreshNotifications();
   }, [user, refreshNotifications]);
+
+  // Background Market News & Impact Monitor -> triggers 'News · أبرز تطورات السوق' alerts
+  useEffect(() => {
+    let active = true;
+
+    const pollMarketNews = async () => {
+      try {
+        const res = await fetch('/api/market/news');
+        if (res.ok) {
+          const json = (await res.json()) as { items?: ClassifiedMarketNews[] };
+          if (active && Array.isArray(json.items) && json.items.length > 0) {
+            notifyNewOrImportantNews(json.items);
+            return;
+          }
+        }
+      } catch {
+        // Fall through to direct CryptoCompare fetch
+      }
+
+      try {
+        const directRes = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN');
+        if (directRes.ok) {
+          const json = (await directRes.json()) as {
+            Data?: Array<{
+              id: string;
+              title: string;
+              body: string;
+              url: string;
+              source: string;
+              published_on: number;
+              categories?: string;
+            }>;
+          };
+          const rawList = Array.isArray(json.Data) ? json.Data.slice(0, 24) : [];
+          if (active && rawList.length > 0) {
+            notifyNewOrImportantNews(rawList.map(normalizeRawNewsItem));
+            return;
+          }
+        }
+      } catch {
+        // Fall back to curated market brief when offline
+      }
+
+      if (active) {
+        notifyNewOrImportantNews(buildFallbackMarketNews());
+      }
+    };
+
+    const initialTimer = setTimeout(() => {
+      if (active) void pollMarketNews();
+    }, 1800);
+    const pollInterval = setInterval(() => {
+      if (active) void pollMarketNews();
+    }, 120_000);
+
+    return () => {
+      active = false;
+      clearTimeout(initialTimer);
+      clearInterval(pollInterval);
+    };
+  }, [notifyNewOrImportantNews]);
 
   const openClerkSignIn = useCallback(() => {
     if (clerkOpenSignIn) {
@@ -316,7 +453,7 @@ function AppStateCore({
       });
     }
     setUser(null);
-    setNotifications([]);
+    setNotifications(loadStoredNotifications(null));
     navigate('/');
   }, [clerkSignOut, navigate]);
 
@@ -525,6 +662,13 @@ function AppStateCore({
         notifications,
         unreadCount,
         refreshNotifications,
+        markNotificationRead,
+        markAllNotificationsRead,
+        newsNotificationsEnabled,
+        setNewsNotificationsEnabled,
+        activeNewsToast,
+        dismissNewsToast,
+        notifyNewOrImportantNews,
       }}
     >
       {children}
@@ -588,24 +732,66 @@ function ClerkRuntimeBridge({
     clerkUser?.username ||
     null;
 
+  const safeClerkUser: SafeClerkUser | null = clerkUser
+    ? {
+        id: clerkUser.id,
+        fullName: clerkUser.fullName,
+        firstName: clerkUser.firstName,
+        username: clerkUser.username,
+        imageUrl: clerkUser.imageUrl,
+        primaryEmailAddress: clerkUser.primaryEmailAddress
+          ? { emailAddress: clerkUser.primaryEmailAddress.emailAddress }
+          : null,
+        emailAddresses: clerkUser.emailAddresses?.map((e) => ({
+          emailAddress: e.emailAddress,
+        })),
+        publicMetadata: clerkUser.publicMetadata as Record<string, unknown>,
+        unsafeMetadata: clerkUser.unsafeMetadata as Record<string, unknown>,
+      }
+    : null;
+
   return (
-    <AppStateCore
-      clerkActive={!clerkError}
-      clerkLoaded={isLoaded && clerkUserLoaded}
-      clerkSignedIn={Boolean(isSignedIn)}
-      clerkUserId={userId || null}
-      clerkEmail={clerkUser?.primaryEmailAddress?.emailAddress || null}
-      clerkDisplayName={resolvedDisplayName}
-      clerkAdmin={isClerkAdmin}
-      clerkPublicMetadata={(clerkUser?.publicMetadata || null) as Record<string, unknown> | null}
-      clerkError={clerkError}
-      clerkSignOut={handleSignOut}
-      clerkOpenSignIn={handleOpenSignIn}
-      clerkOpenSignUp={handleOpenSignUp}
-      onClerkPublishableKey={onClerkPublishableKey}
+    <SafeClerkStateProvider
+      value={{
+        clerkAvailable: !clerkError,
+        isLoaded: isLoaded && clerkUserLoaded,
+        isSignedIn: Boolean(isSignedIn),
+        user: safeClerkUser,
+        openSignIn: (opts?: Record<string, unknown>) => {
+          try {
+            clerk.openSignIn({ fallbackRedirectUrl: '/dashboard', ...opts });
+          } catch (err) {
+            console.error('[Clerk openSignIn error]', err);
+          }
+        },
+        openSignUp: (opts?: Record<string, unknown>) => {
+          try {
+            clerk.openSignUp({ fallbackRedirectUrl: '/dashboard', ...opts });
+          } catch (err) {
+            console.error('[Clerk openSignUp error]', err);
+          }
+        },
+        signOut: handleSignOut,
+      }}
     >
-      {children}
-    </AppStateCore>
+      <AppStateCore
+        clerkActive={!clerkError}
+        clerkLoaded={isLoaded && clerkUserLoaded}
+        clerkSignedIn={Boolean(isSignedIn)}
+        clerkUserId={userId || null}
+        clerkEmail={clerkUser?.primaryEmailAddress?.emailAddress || null}
+        clerkDisplayName={resolvedDisplayName}
+        clerkAdmin={isClerkAdmin}
+        clerkPublicMetadata={(clerkUser?.publicMetadata || null) as Record<string, unknown> | null}
+        clerkError={clerkError}
+        clerkSignOut={handleSignOut}
+        clerkOpenSignIn={handleOpenSignIn}
+        clerkOpenSignUp={handleOpenSignUp}
+        onClerkPublishableKey={onClerkPublishableKey}
+      >
+        {children}
+      </AppStateCore>
+    </SafeClerkStateProvider>
   );
 }
 
@@ -640,49 +826,66 @@ class ClerkSafeBoundary extends React.Component<
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [clerkPublishableKey, setClerkPublishableKey] = useState<string>(() => {
     const envKey = (import.meta.env?.VITE_CLERK_PUBLISHABLE_KEY || '').trim();
-    return envKey || DEFAULT_CLERK_PUBLISHABLE_KEY;
+    if (isValidClerkPublishableKey(envKey)) return envKey;
+    if (isValidClerkPublishableKey(DEFAULT_CLERK_PUBLISHABLE_KEY)) return DEFAULT_CLERK_PUBLISHABLE_KEY;
+    return '';
   });
   const [clerkLoadError, setClerkLoadError] = useState<string | null>(null);
 
   const handleClerkKey = useCallback(
     (key: string) => {
       const trimmed = key.trim();
-      if (trimmed && trimmed !== clerkPublishableKey) {
+      if (isValidClerkPublishableKey(trimmed) && trimmed !== clerkPublishableKey) {
         setClerkPublishableKey(trimmed);
       }
     },
     [clerkPublishableKey],
   );
 
-  const validKey = clerkPublishableKey && isValidClerkPublishableKey(clerkPublishableKey);
+  const validKey = Boolean(clerkPublishableKey && isValidClerkPublishableKey(clerkPublishableKey));
   const keyFormatError =
     clerkPublishableKey && !validKey
       ? 'Invalid Clerk Publishable Key format (expected pk_test_... or pk_live_...).'
       : null;
 
+  const renderFallbackShell = (errMsg: string | null) => {
+    registerIdTokenGetter(async () => null);
+    return (
+      <SafeClerkStateProvider
+        value={{
+          clerkAvailable: false,
+          isLoaded: true,
+          isSignedIn: false,
+          user: null,
+          openSignIn: () => {},
+          openSignUp: () => {},
+          signOut: async () => {},
+        }}
+      >
+        <AppStateCore
+          clerkActive={false}
+          clerkLoaded={true}
+          clerkSignedIn={false}
+          clerkUserId={null}
+          clerkEmail={null}
+          clerkDisplayName={null}
+          clerkAdmin={false}
+          clerkPublicMetadata={null}
+          clerkError={errMsg}
+          clerkSignOut={null}
+          clerkOpenSignIn={null}
+          clerkOpenSignUp={null}
+          onClerkPublishableKey={handleClerkKey}
+        >
+          {children}
+        </AppStateCore>
+      </SafeClerkStateProvider>
+    );
+  };
+
   if (validKey) {
     return (
-      <ClerkSafeBoundary
-        fallback={(errMsg) => (
-          <AppStateCore
-            clerkActive={false}
-            clerkLoaded={true}
-            clerkSignedIn={false}
-            clerkUserId={null}
-            clerkEmail={null}
-            clerkDisplayName={null}
-            clerkAdmin={false}
-            clerkPublicMetadata={null}
-            clerkError={errMsg}
-            clerkSignOut={null}
-            clerkOpenSignIn={null}
-            clerkOpenSignUp={null}
-            onClerkPublishableKey={handleClerkKey}
-          >
-            {children}
-          </AppStateCore>
-        )}
-      >
+      <ClerkSafeBoundary fallback={(errMsg) => renderFallbackShell(errMsg)}>
         <ClerkProvider
           publishableKey={clerkPublishableKey}
           afterSignOutUrl="/"
@@ -705,27 +908,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     );
   }
 
-  registerIdTokenGetter(async () => null);
-
-  return (
-    <AppStateCore
-      clerkActive={false}
-      clerkLoaded={true}
-      clerkSignedIn={false}
-      clerkUserId={null}
-      clerkEmail={null}
-      clerkDisplayName={null}
-      clerkAdmin={false}
-      clerkPublicMetadata={null}
-      clerkError={keyFormatError}
-      clerkSignOut={null}
-      clerkOpenSignIn={null}
-      clerkOpenSignUp={null}
-      onClerkPublishableKey={handleClerkKey}
-    >
-      {children}
-    </AppStateCore>
-  );
+  return renderFallbackShell(keyFormatError);
 }
 
 function ClerkFailureNotifier({ onFail }: { onFail: (msg: string) => void }) {

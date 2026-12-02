@@ -34,7 +34,7 @@ declare global {
 export class EmailNotVerifiedError extends Error {
   public readonly statusCode = 403;
   constructor() {
-    super('Please verify your email address before accessing MourTrading.');
+    super('Please verify your email address before accessing MouriTrading.');
     this.name = 'EmailNotVerifiedError';
   }
 }

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { useUser } from '@clerk/react';
+import { useUser } from '../lib/safeClerk.tsx';
 import {
   Activity,
   ChevronDown,

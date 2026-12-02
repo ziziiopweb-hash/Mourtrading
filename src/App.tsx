@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useUser } from '@clerk/react';
+import { useUser } from './lib/safeClerk.tsx';
 import { isAdminClerkUser } from './lib/adminAuth.ts';
 import { AppProvider, useApp } from './contexts/AppContext.tsx';
 import { LayoutShell } from './components/LayoutShell.tsx';
@@ -47,7 +47,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('[MourTrading ErrorBoundary]', error, info.componentStack);
+    console.error('[MouriTrading ErrorBoundary]', error, info.componentStack);
   }
 
   render() {
@@ -55,7 +55,7 @@ export class ErrorBoundary extends React.Component<
       return (
         <div className="min-h-screen bg-[#070A0F] text-[#F1F5F9] flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-[#0D131F] border border-[#EF4444]/50 rounded-2xl p-6 space-y-4">
-            <div className="text-xs font-semibold text-[#D4AF37]">MourTrading · Runtime Guard</div>
+            <div className="text-xs font-semibold text-[#D4AF37]">MouriTrading · Runtime Guard</div>
             <h2 className="text-lg font-bold text-[#EF4444]">
               حدث خطأ أثناء تشغيل الواجهة · Application Render Error
             </h2>
@@ -75,7 +75,7 @@ export class ErrorBoundary extends React.Component<
                 onClick={() => window.location.reload()}
                 className="px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E5C158] text-[#070A0F] text-xs font-bold cursor-pointer"
               >
-                إعادة التحميل · Reload MourTrading
+                إعادة التحميل · Reload MouriTrading
               </button>
               <button
                 onClick={() => this.setState({ hasError: false, message: '', stack: '' })}

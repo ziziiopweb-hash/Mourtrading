@@ -2,7 +2,7 @@ import type { Language } from '../types/trading.ts';
 
 export const translations = {
   ar: {
-    brandName: 'MourTrading',
+    brandName: 'MouriTrading',
     tagline: 'ذكاء سوق العملات الرقمية الذكي',
     nav: {
       home: 'الرئيسية',
@@ -104,7 +104,7 @@ export const translations = {
     },
     auth: {
       loginTitle: 'تسجيل الدخول عبر البريد الإلكتروني',
-      registerTitle: 'إنشاء حساب جديد في MourTrading',
+      registerTitle: 'إنشاء حساب جديد في MouriTrading',
       verifyTitle: 'تأكيد البريد الإلكتروني',
       emailLabel: 'البريد الإلكتروني',
       emailPlaceholder: 'name@example.com',
@@ -125,7 +125,7 @@ export const translations = {
     },
   },
   en: {
-    brandName: 'MourTrading',
+    brandName: 'MouriTrading',
     tagline: 'Smart Crypto Market Intelligence',
     nav: {
       home: 'Home',
@@ -227,7 +227,7 @@ export const translations = {
     },
     auth: {
       loginTitle: 'Sign In with Email',
-      registerTitle: 'Create Your MourTrading Account',
+      registerTitle: 'Create Your MouriTrading Account',
       verifyTitle: 'Verify Your Email Address',
       emailLabel: 'Email Address',
       emailPlaceholder: 'name@example.com',
@@ -244,7 +244,7 @@ export const translations = {
       error: 'Error',
       retry: 'Retry',
       signInRequired: 'Sign in required to access this feature',
-      userReportedNotice: 'User-reported manual holdings — MourTrading is not connected to your personal Binance exchange account.',
+      userReportedNotice: 'User-reported manual holdings — MouriTrading is not connected to your personal Binance exchange account.',
     },
   },
 } as const;

@@ -183,40 +183,67 @@ router.get('/news', async (_req, res) => {
       source: cachedNews.source,
       timestamp: new Date(cachedNews.fetchedAt).toISOString(),
       items: cachedNews.items,
+      marketPulse: {
+        total: cachedNews.items.length,
+        positive: cachedNews.items.filter((i) => i.impact === 'POSITIVE').length,
+        negative: cachedNews.items.filter((i) => i.impact === 'NEGATIVE').length,
+        neutral: cachedNews.items.filter((i) => i.impact === 'NEUTRAL').length,
+        highImportance: cachedNews.items.filter((i) => i.importance === 'HIGH').length,
+        marketWideCount: cachedNews.items.filter((i) => i.scope !== 'SECTOR_COIN').length,
+      },
     });
     return;
   }
 
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
-    const response = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    }).finally(() => clearTimeout(timer));
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const [generalRes, macroRes] = await Promise.allSettled([
+      fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }),
+      fetch(
+        'https://min-api.cryptocompare.com/data/v2/news/?lang=EN&categories=Market,Regulation,Macroeconomics,Trading,Altcoin,Blockchain',
+        {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        },
+      ),
+    ]);
+    clearTimeout(timer);
 
-    if (!response.ok) {
-      throw new Error(`HTTP_${response.status}`);
-    }
-
-    const payload = (await response.json()) as {
-      Data?: Array<{
-        id: string;
-        title: string;
-        body: string;
-        url: string;
-        source: string;
-        published_on: number;
-        categories?: string;
-      }>;
+    type RawArticle = {
+      id: string;
+      title: string;
+      body: string;
+      url: string;
+      source: string;
+      published_on: number;
+      categories?: string;
     };
 
-    const rawList = Array.isArray(payload.Data) ? payload.Data.slice(0, 24) : [];
+    const collected = new Map<string, RawArticle>();
+    for (const settled of [generalRes, macroRes]) {
+      if (settled.status !== 'fulfilled' || !settled.value.ok) continue;
+      const payload = (await settled.value.json().catch(() => null)) as { Data?: RawArticle[] } | null;
+      const arr = Array.isArray(payload?.Data) ? payload.Data : [];
+      for (const art of arr) {
+        if (art?.id && !collected.has(String(art.id))) {
+          collected.set(String(art.id), art);
+        }
+      }
+    }
+
+    const rawList = Array.from(collected.values())
+      .sort((a, b) => (Number(b.published_on) || 0) - (Number(a.published_on) || 0))
+      .slice(0, 32);
+
     if (rawList.length > 0) {
       const items = rawList.map(normalizeRawNewsItem);
       cachedNews = {
         fetchedAt: now,
-        source: 'CryptoCompare Live Market News',
+        source: 'CryptoCompare Global Market & Macro Feed',
         live: true,
         items,
       };
@@ -225,6 +252,14 @@ router.get('/news', async (_req, res) => {
         source: cachedNews.source,
         timestamp: new Date(now).toISOString(),
         items,
+        marketPulse: {
+          total: items.length,
+          positive: items.filter((i) => i.impact === 'POSITIVE').length,
+          negative: items.filter((i) => i.impact === 'NEGATIVE').length,
+          neutral: items.filter((i) => i.impact === 'NEUTRAL').length,
+          highImportance: items.filter((i) => i.importance === 'HIGH').length,
+          marketWideCount: items.filter((i) => i.scope !== 'SECTOR_COIN').length,
+        },
       });
       return;
     }
@@ -235,9 +270,17 @@ router.get('/news', async (_req, res) => {
   const fallbackItems = buildFallbackMarketNews(Math.floor(now / 1000));
   res.json({
     live: false,
-    source: 'MourTrading Structured Fallback Brief',
+    source: 'MouriTrading Structured Fallback Brief',
     timestamp: new Date(now).toISOString(),
     items: fallbackItems,
+    marketPulse: {
+      total: fallbackItems.length,
+      positive: fallbackItems.filter((i) => i.impact === 'POSITIVE').length,
+      negative: fallbackItems.filter((i) => i.impact === 'NEGATIVE').length,
+      neutral: fallbackItems.filter((i) => i.impact === 'NEUTRAL').length,
+      highImportance: fallbackItems.filter((i) => i.importance === 'HIGH').length,
+      marketWideCount: fallbackItems.filter((i) => i.scope !== 'SECTOR_COIN').length,
+    },
   });
 });
 

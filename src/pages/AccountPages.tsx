@@ -1,5 +1,5 @@
 import React from 'react';
-import { SignIn, UserButton, UserProfile, useClerk, useUser } from '@clerk/react';
+import { SignIn, UserButton, UserProfile, useClerk, useUser } from '../lib/safeClerk.tsx';
 import {
   Bell,
   Briefcase,

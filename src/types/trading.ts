@@ -285,9 +285,13 @@ export interface PriceAlert {
 export interface AppNotification {
   id: string;
   userId: string;
-  type: 'PRICE_ALERT' | 'SIGNAL_EVENT' | 'ANNOUNCEMENT' | 'SYSTEM';
+  type: 'PRICE_ALERT' | 'SIGNAL_EVENT' | 'MARKET_NEWS' | 'ANNOUNCEMENT' | 'SYSTEM';
   title: string;
+  badgeLabel?: string;
   message: string;
+  targetPath?: string;
+  importance?: 'HIGH' | 'MEDIUM' | 'NORMAL';
+  impact?: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL';
   read: boolean;
   createdAt: string;
 }
@@ -348,6 +352,7 @@ export interface UserPreferences {
   emailAlertsEnabled: boolean;
   signalNotificationsEnabled: boolean;
   priceAlertsEnabled: boolean;
+  newsNotificationsEnabled: boolean;
   updatedAt: string;
 }
 

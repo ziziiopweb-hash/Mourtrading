@@ -692,7 +692,19 @@ export function LandingPage() {
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-mono-num font-semibold text-[#EAB949]">
-                        {item.affectedAssets[0] || 'MARKET'}
+                        {item.affectedAssets[0] === 'MARKET'
+                          ? isAr
+                            ? 'السوق العام'
+                            : 'Overall Market'
+                          : item.affectedAssets[0] === 'MACRO'
+                            ? isAr
+                              ? 'الاقتصاد الكلي'
+                              : 'Macro'
+                            : item.affectedAssets[0] === 'REGULATION'
+                              ? isAr
+                                ? 'التنظيم والسياسات'
+                                : 'Regulation'
+                              : item.affectedAssets[0] || (isAr ? 'السوق العام' : 'Market')}
                       </span>
                       <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.cls}`}>
                         {badge.label}

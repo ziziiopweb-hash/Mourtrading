@@ -1,5 +1,5 @@
 import React from 'react';
-import { SignIn, SignUp, UserButton, useClerk, useUser } from '@clerk/react';
+import { SignIn, SignUp, UserButton, useClerk, useUser } from '../lib/safeClerk.tsx';
 import { CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useApp } from '../contexts/AppContext.tsx';
 import { ConfigNotice } from '../components/ConfigNotice.tsx';

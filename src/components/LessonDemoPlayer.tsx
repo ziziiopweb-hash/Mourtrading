@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 
 export type LessonAnimationType =
+  | 'swings-hl'
   | 'market-structure'
   | 'liquidity-ob'
   | 'indicators'
@@ -33,6 +34,32 @@ interface LessonDemoPlayerProps {
 }
 
 const STEP_CAPTIONS: Record<LessonAnimationType, DemoStepCaption[]> = {
+  'swings-hl': [
+    {
+      titleAr: '1. تحديد القاع الأول (Bottom / Swing Low)',
+      titleEn: '1. Identifying the First Bottom (Swing Low)',
+      descAr: 'يتوقف الهبوط عند منطقة طلب وتظهر شمعة ارتداد خضراء تؤكد دخول المشترين وتشكيل قاع واضح.',
+      descEn: 'Selling pauses at demand and a green reversal candle confirms buyers forming a clear Swing Low.',
+    },
+    {
+      titleAr: '2. تحديد القمة الأولى (Top / Swing High)',
+      titleEn: '2. Identifying the First Top (Swing High)',
+      descAr: 'ينطلق السعر صعوداً حتى يصطدم بمقاومة أو جني أرباح، فتغلق شمعة هابطة بعدها لتأكيد القمة.',
+      descEn: 'Price rallies until supply steps in and subsequent bearish closes confirm the Swing High.',
+    },
+    {
+      titleAr: '3. فهم القاع الصاعد (Higher Low - HL)',
+      titleEn: '3. Forming a Higher Low (HL)',
+      descAr: 'عند التصحيح يتوقف السعر قبل كسر القاع الأول؛ تشكيل قاع أعلى يثبت استمرار قوة المشترين.',
+      descEn: 'On the pullback, buyers defend above the prior bottom, printing a Higher Low.',
+    },
+    {
+      titleAr: '4. آلية القمة الأعلى (Higher High - HH)',
+      titleEn: '4. Printing a Higher High (HH)',
+      descAr: 'يرتد السعر من القاع الصاعد ليتجاوز القمة الأولى ويشكل قمة جديدة، وبذلك يكتمل هيكل الاتجاه الصاعد.',
+      descEn: 'Price bounces from HL to surpass the first Top, completing the bullish HH/HL swing cycle.',
+    },
+  ],
   'market-structure': [
     {
       titleAr: '1. تشكيل القمم والقيعان الصاعدة',
@@ -276,6 +303,141 @@ function renderScene(
   const padY = Math.max(22, h * 0.12);
   const toYFactory = (minVal = 0, maxVal = 100, bottomPad = padY) => (v: number) =>
     padY + ((maxVal - v) / (maxVal - minVal)) * (h - padY - bottomPad);
+
+  if (lessonId === 'swings-hl') {
+    const candles: SimCandle[] = [
+      { o: 49, h: 51, l: 39, c: 41 },
+      { o: 41, h: 43, l: 31, c: 34 },
+      { o: 34, h: 36, l: 25, c: 31 }, // Bottom 1 at 25
+      { o: 31, h: 41, l: 30, c: 39 }, // Confirmation bounce
+      { o: 39, h: 50, l: 38, c: 48 },
+      { o: 48, h: 61, l: 47, c: 58 }, // Top 1 peak at 61
+      { o: 58, h: 59, l: 51, c: 53 }, // Confirmation drop
+      { o: 53, h: 54, l: 43, c: 46 },
+      { o: 46, h: 48, l: 40, c: 45 }, // Higher Low (HL) at 40 (> 25)
+      { o: 45, h: 56, l: 44, c: 54 },
+      { o: 54, h: 68, l: 53, c: 66 }, // Breaks Top 1
+      { o: 66, h: 80, l: 64, c: 77 }, // Higher High (HH) at 80
+    ];
+    const toY = toYFactory(18, 88);
+    const stepX = (w - padX * 2) / candles.length;
+    const cw = Math.max(7, Math.min(16, stepX * 0.56));
+    const visibleCount = Math.max(1, Math.min(candles.length, Math.floor(progress * candles.length) + 1));
+
+    // Swing path connecting Bottom -> Top -> HL -> HH
+    const swingNodes = [
+      { idx: 0, val: 51 },
+      { idx: 2, val: 25 },
+      { idx: 5, val: 61 },
+      { idx: 8, val: 40 },
+      { idx: 11, val: 80 },
+    ];
+    ctx.save();
+    ctx.strokeStyle = 'rgba(242, 201, 93, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let started = false;
+    for (const node of swingNodes) {
+      if (node.idx >= visibleCount) break;
+      const nx = padX + node.idx * stepX + stepX / 2;
+      const ny = toY(node.val);
+      if (!started) {
+        ctx.moveTo(nx, ny);
+        started = true;
+      } else {
+        ctx.lineTo(nx, ny);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+
+    for (let i = 0; i < visibleCount; i++) {
+      drawCandle(ctx, padX + i * stepX + stepX / 2, cw, candles[i], toY, i === visibleCount - 1 ? 0.9 : 1);
+    }
+
+    // Bottom 1 marker
+    if (visibleCount >= 3) {
+      const bx = padX + 2 * stepX + stepX / 2;
+      const by = toY(25);
+      ctx.save();
+      ctx.strokeStyle = '#10B981';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bx, by, 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      drawTag(
+        ctx,
+        isAr ? 'قاع 1 (Bottom)' : 'Bottom 1 (Low)',
+        bx,
+        by + 18,
+        'rgba(16, 185, 129, 0.22)',
+        '#34D399',
+        'rgba(16, 185, 129, 0.55)',
+      );
+    }
+
+    // Top 1 marker
+    if (visibleCount >= 6) {
+      const tx = padX + 5 * stepX + stepX / 2;
+      const ty = toY(61);
+      ctx.save();
+      ctx.strokeStyle = '#F2C95D';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      drawTag(
+        ctx,
+        isAr ? 'قمة 1 (Top)' : 'Top 1 (High)',
+        tx,
+        ty - 17,
+        'rgba(212, 175, 55, 0.24)',
+        '#F2C95D',
+        'rgba(212, 175, 55, 0.55)',
+      );
+    }
+
+    // Higher Low (HL) marker
+    if (visibleCount >= 9) {
+      const hlx = padX + 8 * stepX + stepX / 2;
+      const hly = toY(40);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+      ctx.beginPath();
+      ctx.moveTo(padX + 2 * stepX, toY(25));
+      ctx.lineTo(hlx, hly);
+      ctx.stroke();
+      ctx.restore();
+      drawTag(
+        ctx,
+        isAr ? 'HL · قاع صاعد أعلى' : 'HL · Higher Low',
+        hlx,
+        hly + 18,
+        'rgba(56, 189, 248, 0.2)',
+        '#7DD3FC',
+        'rgba(56, 189, 248, 0.5)',
+      );
+    }
+
+    // Higher High (HH) marker
+    if (visibleCount >= 12) {
+      const hhx = padX + 11 * stepX + stepX / 2;
+      const hhy = toY(80);
+      drawTag(
+        ctx,
+        isAr ? 'HH · قمة أعلى ✓' : 'HH · Higher High ✓',
+        hhx - 16,
+        hhy - 14,
+        'rgba(16, 185, 129, 0.24)',
+        '#34D399',
+        'rgba(16, 185, 129, 0.55)',
+      );
+    }
+    return;
+  }
 
   if (lessonId === 'market-structure') {
     const candles: SimCandle[] = [
@@ -735,11 +897,14 @@ export function LessonDemoPlayer({
 }: LessonDemoPlayerProps) {
   const isAr = language === 'ar';
   const DirArrow = isAr ? ArrowLeft : ArrowRight;
-  const steps = useMemo(() => STEP_CAPTIONS[lessonId], [lessonId]);
+  const steps = useMemo(
+    () => STEP_CAPTIONS[lessonId] ?? STEP_CAPTIONS['swings-hl'],
+    [lessonId],
+  );
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [playing, setPlaying] = useState(true);
-  const [progress, setProgress] = useState(0); // 0..1 over 16s loop
+  const [progress, setProgress] = useState(0); // 0..1 over 14s loop
   const DURATION_MS = 14000;
 
   useEffect(() => {
@@ -756,14 +921,15 @@ export function LessonDemoPlayer({
   useEffect(() => {
     if (!playing) return;
     let rafId = 0;
-    let lastTs = performance.now();
+    let lastTs: number | null = null;
 
     const tick = (now: number) => {
-      const dt = now - lastTs;
+      const dt = lastTs === null ? 0 : Math.max(0, Math.min(250, now - lastTs));
       lastTs = now;
       setProgress((prev) => {
-        const next = prev + dt / DURATION_MS;
-        return next >= 1 ? 0 : next;
+        const base = Number.isFinite(prev) && prev >= 0 && prev < 1 ? prev : 0;
+        const next = base + dt / DURATION_MS;
+        return next >= 1 ? 0 : Math.max(0, next);
       });
       rafId = requestAnimationFrame(tick);
     };
@@ -771,6 +937,10 @@ export function LessonDemoPlayer({
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [playing]);
+
+  const safeProgress = Number.isFinite(progress)
+    ? Math.max(0, Math.min(0.9999, progress))
+    : 0;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -785,12 +955,15 @@ export function LessonDemoPlayer({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderScene(ctx, width, height, lessonId, progress, isAr);
-  }, [lessonId, progress, isAr]);
+    renderScene(ctx, width, height, lessonId, safeProgress, isAr);
+  }, [lessonId, safeProgress, isAr]);
 
-  const activeStepIdx = Math.min(steps.length - 1, Math.floor(progress * steps.length));
-  const currentCaption = steps[activeStepIdx];
-  const elapsedSec = Math.floor(progress * (DURATION_MS / 1000));
+  const activeStepIdx = Math.max(
+    0,
+    Math.min(steps.length - 1, Math.floor(safeProgress * steps.length)),
+  );
+  const currentCaption = steps[activeStepIdx] ?? steps[0];
+  const elapsedSec = Math.floor(safeProgress * (DURATION_MS / 1000));
   const totalSec = DURATION_MS / 1000;
   const fmtSec = (s: number) => `00:${String(Math.min(59, Math.max(0, s))).padStart(2, '0')}`;
 
@@ -816,11 +989,11 @@ export function LessonDemoPlayer({
             const stepStart = idx / steps.length;
             const stepEnd = (idx + 1) / steps.length;
             const fillPct =
-              progress >= stepEnd
+              safeProgress >= stepEnd
                 ? 100
-                : progress <= stepStart
+                : safeProgress <= stepStart
                   ? 0
-                  : ((progress - stepStart) / (stepEnd - stepStart)) * 100;
+                  : ((safeProgress - stepStart) / (stepEnd - stepStart)) * 100;
             const isActive = idx === activeStepIdx;
 
             return (

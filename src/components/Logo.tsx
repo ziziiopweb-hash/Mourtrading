@@ -47,7 +47,7 @@ export function MourLogo({
             dir="ltr"
             className="text-[17px] sm:text-xl font-bold tracking-tight text-[#F8FAFC] whitespace-nowrap leading-none"
           >
-            Mour<span className="text-[#EAB949]">Trading</span>
+            Mouri<span className="text-[#EAB949]">Trading</span>
           </span>
           {showSubtitle && (
             <span

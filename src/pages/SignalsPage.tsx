@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useUser } from '@clerk/react';
+import { useUser } from '../lib/safeClerk.tsx';
 import {
   Activity,
   AlertTriangle,
@@ -609,7 +609,7 @@ export function SignalsPage() {
           <p className="text-xs text-slate-500">
             {isAr
               ? 'لا يتم عرض أي صفقات أو نسب نجاح وهمية. تنشر الإشارات هنا يدوياً من الإدارة أو تلقائياً من ماسح الفرص الحية.'
-              : 'MourTrading never fabricates signals or historical win rates. Signals appear once published manually or by the live scanner.'}
+              : 'MouriTrading never fabricates signals or historical win rates. Signals appear once published manually or by the live scanner.'}
           </p>
         </div>
       ) : (
