@@ -2,9 +2,16 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { binanceMarket } from '../services/binanceMarket.ts';
 import { computeIndicatorSeries, summarizeIndicators } from '../../src/lib/indicators.ts';
+import {
+  buildFallbackMarketNews,
+  normalizeRawNewsItem,
+  type ClassifiedMarketNews,
+} from '../../src/lib/marketNews.ts';
 import type { Timeframe } from '../../src/types/trading.ts';
 
 const router = Router();
+let cachedNews: { fetchedAt: number; source: string; live: boolean; items: ClassifiedMarketNews[] } | null = null;
+const NEWS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const timeframeSchema = z.enum(['1m', '5m', '15m', '1h', '4h', '1d', '1w']).default('1h');
 const symbolSchema = z
@@ -165,6 +172,72 @@ router.get('/global', async (_req, res) => {
     source: 'CoinGecko Global Market Data',
     timestamp: new Date().toISOString(),
     data: global,
+  });
+});
+
+router.get('/news', async (_req, res) => {
+  const now = Date.now();
+  if (cachedNews && now - cachedNews.fetchedAt < NEWS_CACHE_TTL_MS) {
+    res.json({
+      live: cachedNews.live,
+      source: cachedNews.source,
+      timestamp: new Date(cachedNews.fetchedAt).toISOString(),
+      items: cachedNews.items,
+    });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    const response = await fetch('https://min-api.cryptocompare.com/data/v2/news/?lang=EN', {
+      signal: controller.signal,
+      headers: { Accept: 'application/json' },
+    }).finally(() => clearTimeout(timer));
+
+    if (!response.ok) {
+      throw new Error(`HTTP_${response.status}`);
+    }
+
+    const payload = (await response.json()) as {
+      Data?: Array<{
+        id: string;
+        title: string;
+        body: string;
+        url: string;
+        source: string;
+        published_on: number;
+        categories?: string;
+      }>;
+    };
+
+    const rawList = Array.isArray(payload.Data) ? payload.Data.slice(0, 24) : [];
+    if (rawList.length > 0) {
+      const items = rawList.map(normalizeRawNewsItem);
+      cachedNews = {
+        fetchedAt: now,
+        source: 'CryptoCompare Live Market News',
+        live: true,
+        items,
+      };
+      res.json({
+        live: true,
+        source: cachedNews.source,
+        timestamp: new Date(now).toISOString(),
+        items,
+      });
+      return;
+    }
+  } catch {
+    // Fall back to curated market brief when external news host is unreachable
+  }
+
+  const fallbackItems = buildFallbackMarketNews(Math.floor(now / 1000));
+  res.json({
+    live: false,
+    source: 'MourTrading Structured Fallback Brief',
+    timestamp: new Date(now).toISOString(),
+    items: fallbackItems,
   });
 });
 

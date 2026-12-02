@@ -3,18 +3,23 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Calculator,
   CandlestickChart,
+  ChevronUp,
   GraduationCap,
   Layers,
+  Play,
   ScanLine,
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
+import {
+  LessonDemoPlayer,
+  type LessonAnimationType,
+} from '../components/LessonDemoPlayer.tsx';
 import { useApp } from '../contexts/AppContext.tsx';
 
 interface LessonTopic {
-  id: string;
+  id: LessonAnimationType;
   category: 'smc' | 'indicators' | 'risk' | 'priceAction';
   titleAr: string;
   titleEn: string;
@@ -48,8 +53,8 @@ const LESSONS: LessonTopic[] = [
       'Always confirm breaks on candle closes rather than fleeting intrabar wicks.',
     ],
     ctaPath: '/ai/vision',
-    ctaLabelAr: 'جرّب تحليل الشارت بالذكاء الاصطناعي',
-    ctaLabelEn: 'Try AI Chart Vision',
+    ctaLabelAr: 'حلّل شارتك الآن',
+    ctaLabelEn: 'Analyze Your Chart',
   },
   {
     id: 'liquidity-ob',
@@ -93,9 +98,9 @@ const LESSONS: LessonTopic[] = [
       'RSI 14 momentum above 50 supports continuation, while divergence warns of exhaustion.',
       'Bollinger expansion paired with elevated Volume Ratio confirms genuine breakouts.',
     ],
-    ctaPath: '/ai',
-    ctaLabelAr: 'شاهد تقارير Mour AI للمؤشرات الحية',
-    ctaLabelEn: 'Open Mour AI Analyst',
+    ctaPath: '/charts',
+    ctaLabelAr: 'تطبيق عملي على الرسوم المتقدمة',
+    ctaLabelEn: 'Practice on Advanced Charts',
   },
   {
     id: 'risk-management',
@@ -120,12 +125,36 @@ const LESSONS: LessonTopic[] = [
     ctaLabelAr: 'افتح حاسبة المخاطر وحجم الصفقة',
     ctaLabelEn: 'Open Risk Calculator',
   },
+  {
+    id: 'candlestick-sr',
+    category: 'priceAction',
+    titleAr: 'الشموع الانعكاسية وتبادل الأدوار (S/R Flip)',
+    titleEn: 'Reversal Candles & Support/Resistance Flips',
+    summaryAr:
+      'قراءة سلوك الشموع عند مناطق العرض والطلب وتأكيد تحول المقاومة المخترقة إلى دعم جديد.',
+    summaryEn:
+      'Spot high-probability reversal candles at key zones and trade clean resistance-to-support flips.',
+    pointsAr: [
+      'شمعة المطرقة (Pin Bar) أو الابتلاعية عند الدعم القوي تكشف امتصاص البيع ودخول المشترين.',
+      'انتظر اختراق المقاومة بإغلاق كامل ثم إعادة الاختبار قبل الدخول لتفادي الكسر الكاذب.',
+      'تبادل الأدوار (S/R Flip) يمنح نقطة دخول واضحة بوقف خسارة صغير أسفل المستوى.',
+    ],
+    pointsEn: [
+      'Pin bars and bullish engulfing candles at key support show buyers absorbing supply.',
+      'Wait for a full candle close above resistance and retest to avoid fakeouts.',
+      'S/R flips provide tight invalidation right beneath the reclaimed level.',
+    ],
+    ctaPath: '/ai/vision',
+    ctaLabelAr: 'حلّل شارتك الآن',
+    ctaLabelEn: 'Analyze Your Chart',
+  },
 ];
 
 export function LearnPage() {
   const { language, navigate } = useApp();
   const isAr = language === 'ar';
   const [filter, setFilter] = useState<'all' | LessonTopic['category']>('all');
+  const [openDemoId, setOpenDemoId] = useState<LessonAnimationType>('market-structure');
   const DirArrow = isAr ? ArrowLeft : ArrowRight;
 
   const visibleLessons =
@@ -140,12 +169,12 @@ export function LearnPage() {
             <span>{isAr ? 'أكاديمية MourTrading للتداول الفوري' : 'MourTrading Spot Academy'}</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#F8FAFC]">
-            {isAr ? 'تعلم التحليل الفني وإدارة المخاطر باحترافية' : 'Master Technical Analysis & Risk Discipline'}
+            {isAr ? 'تعلم التحليل الفني بعروض تفاعلية متحركة' : 'Interactive Technical Analysis & Risk Academy'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
             {isAr
-              ? 'منهج عملي مبسط يغطي قراءة الشموع، هيكل السوق (BOS / CHoCH)، مناطق السيولة، دمج المؤشرات، وإدارة رأس المال قبل دخول أي صفقة.'
-              : 'Structured lessons covering market structure (BOS/CHoCH), liquidity sweeps, quantitative indicators, and capital preservation.'}
+              ? 'شاهد العروض التوضيحية المتحركة لكل درس لفهم هيكل السوق (BOS / CHoCH)، مناطق السيولة و FVG، المؤشرات الفنية، وإدارة المخاطر خطوة بخطوة.'
+              : 'Watch step-by-step animated chart demos for Market Structure (BOS/CHoCH), Liquidity & FVG, Indicators, and Risk Management.'}
           </p>
         </div>
 
@@ -164,6 +193,7 @@ export function LearnPage() {
         {[
           { key: 'all' as const, label: isAr ? 'جميع الدروس' : 'All Lessons', icon: BookOpen },
           { key: 'smc' as const, label: isAr ? 'هيكل السوق والسيولة' : 'Market Structure & SMC', icon: Layers },
+          { key: 'priceAction' as const, label: isAr ? 'الشموع والدعوم' : 'Candlesticks & S/R', icon: CandlestickChart },
           { key: 'indicators' as const, label: isAr ? 'المؤشرات الفنية' : 'Indicators', icon: TrendingUp },
           { key: 'risk' as const, label: isAr ? 'إدارة المخاطر' : 'Risk Management', icon: ShieldCheck },
         ].map((item) => {
@@ -186,49 +216,96 @@ export function LearnPage() {
         })}
       </div>
 
-      {/* Lessons Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {visibleLessons.map((lesson, idx) => (
-          <article key={lesson.id} className="mour-card rounded-2xl p-5 flex flex-col justify-between gap-4">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-mono-num font-bold text-[#EAB949]">
-                  {isAr ? `الدرس ${idx + 1}` : `LESSON 0${idx + 1}`}
-                </span>
-                <CandlestickChart className="w-4 h-4 text-[#D4AF37]" />
+      {/* Lessons Grid with Interactive Video-Like Demo Player */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        {visibleLessons.map((lesson, idx) => {
+          const demoOpen = openDemoId === lesson.id;
+          return (
+            <article key={lesson.id} className="mour-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono-num font-bold text-[#EAB949]">
+                    {isAr ? `الدرس ${idx + 1}` : `LESSON 0${idx + 1}`}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setOpenDemoId(demoOpen ? ('none' as LessonAnimationType) : lesson.id)}
+                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      demoOpen
+                        ? 'bg-[#D4AF37]/20 border border-[#D4AF37]/55 text-[#F2C95D]'
+                        : 'mour-gold-btn text-[#070A0F]'
+                    }`}
+                  >
+                    {demoOpen ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>{isAr ? 'إخفاء العرض التوضيحي' : 'Hide Demo'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{isAr ? 'شاهد العرض التوضيحي' : 'Watch Demo'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <h2 className="text-base sm:text-lg font-bold text-[#F8FAFC]">
+                  {isAr ? lesson.titleAr : lesson.titleEn}
+                </h2>
+
+                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                  {isAr ? lesson.summaryAr : lesson.summaryEn}
+                </p>
+
+                {demoOpen && (
+                  <div className="pt-1">
+                    <LessonDemoPlayer
+                      lessonId={lesson.id}
+                      language={language}
+                      ctaPath={lesson.ctaPath}
+                      ctaLabelAr={lesson.ctaLabelAr}
+                      ctaLabelEn={lesson.ctaLabelEn}
+                      onNavigate={navigate}
+                    />
+                  </div>
+                )}
+
+                <ul className="space-y-2 pt-1">
+                  {(isAr ? lesson.pointsAr : lesson.pointsEn).map((pt, i) => (
+                    <li key={i} className="flex items-start gap-2 text-xs text-slate-200 leading-relaxed">
+                      <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#D4AF37] shrink-0" />
+                      <span>{pt}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
 
-              <h2 className="text-base sm:text-lg font-bold text-[#F8FAFC]">
-                {isAr ? lesson.titleAr : lesson.titleEn}
-              </h2>
+              <div className="pt-3 border-t border-white/8 flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => navigate(lesson.ctaPath)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D4AF37]/50 text-[#EAB949] hover:bg-[#D4AF37]/10 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <span>{isAr ? lesson.ctaLabelAr : lesson.ctaLabelEn}</span>
+                  <DirArrow className="w-3.5 h-3.5" />
+                </button>
 
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                {isAr ? lesson.summaryAr : lesson.summaryEn}
-              </p>
-
-              <ul className="space-y-2 pt-1">
-                {(isAr ? lesson.pointsAr : lesson.pointsEn).map((pt, i) => (
-                  <li key={i} className="flex items-start gap-2 text-xs text-slate-200 leading-relaxed">
-                    <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#D4AF37] shrink-0" />
-                    <span>{pt}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="pt-3 border-t border-white/8 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => navigate(lesson.ctaPath)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D4AF37]/50 text-[#EAB949] hover:bg-[#D4AF37]/10 text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
-              >
-                <span>{isAr ? lesson.ctaLabelAr : lesson.ctaLabelEn}</span>
-                <DirArrow className="w-3.5 h-3.5" />
-              </button>
-              <Calculator className="w-4 h-4 text-slate-500 opacity-0" aria-hidden="true" />
-            </div>
-          </article>
-        ))}
+                {!demoOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setOpenDemoId(lesson.id)}
+                    className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-[#F2C95D] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    <span>{isAr ? 'تشغيل الشرح المتحرك' : 'Play Animated Demo'}</span>
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
       </div>
     </div>
   );

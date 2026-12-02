@@ -6,6 +6,7 @@ import {
   FileText,
   GraduationCap,
   LineChart,
+  Newspaper,
   Presentation,
   TrendingUp,
   Wrench,
@@ -14,6 +15,10 @@ import { useApp } from '../contexts/AppContext.tsx';
 import { fetchDirectBinanceKlines } from '../lib/binancePublic.ts';
 import { formatPercent, formatPrice } from '../lib/formatters.ts';
 import { summarizeIndicators } from '../lib/indicators.ts';
+import {
+  buildFallbackMarketNews,
+  type ClassifiedMarketNews,
+} from '../lib/marketNews.ts';
 import { fetchAllSignals, type SignalWithLive } from '../lib/signalsService.ts';
 import type { AiAnalysisReport, OhlcvCandle, TechnicalIndicatorsSummary } from '../types/trading.ts';
 
@@ -215,6 +220,7 @@ export function LandingPage() {
   const [latestSignal, setLatestSignal] = useState<SignalWithLive | null>(null);
   const [previewCandles, setPreviewCandles] = useState<OhlcvCandle[]>([]);
   const [previewSummary, setPreviewSummary] = useState<TechnicalIndicatorsSummary | null>(null);
+  const [topNews, setTopNews] = useState<ClassifiedMarketNews[]>([]);
 
   // Check local saved AI history & latest active signal
   useEffect(() => {
@@ -264,6 +270,22 @@ export function LandingPage() {
         setPreviewSummary(summarizeIndicators(featuredAnalysisSymbol, '4h', candles));
       })
       .catch(() => {});
+
+    fetch('/api/market/news')
+      .then(async (r) => {
+        if (!r.ok) throw new Error('HTTP_ERR');
+        const json = (await r.json()) as { items?: ClassifiedMarketNews[] };
+        if (!active) return;
+        if (Array.isArray(json.items) && json.items.length > 0) {
+          setTopNews(json.items.slice(0, 3));
+        } else {
+          setTopNews(buildFallbackMarketNews().slice(0, 3));
+        }
+      })
+      .catch(() => {
+        if (active) setTopNews(buildFallbackMarketNews().slice(0, 3));
+      });
+
     return () => {
       active = false;
     };
@@ -620,6 +642,75 @@ export function LandingPage() {
           </div>
         </div>
       </section>
+
+      {/* 5. Compact Live Market News & Impact Feed Strip */}
+      {topNews.length > 0 && (
+        <section className="mour-card rounded-2xl p-4 sm:p-5">
+          <div className="flex items-center justify-between border-b border-[#D4AF37]/15 pb-3 mb-3.5">
+            <div className="flex items-center gap-2.5">
+              <Newspaper className="w-5 h-5 text-[#EAB949] shrink-0" />
+              <h2 className="text-base sm:text-lg font-bold text-[#F8FAFC]">
+                {isAr ? 'أخبار الأسواق وتأثيرها' : 'Market News & Impact'}
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('/news')}
+              className="text-[11px] sm:text-xs font-semibold text-[#F2C95D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>{isAr ? 'عرض كل الأخبار' : 'All News'}</span>
+              <DirArrow className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {topNews.map((item) => {
+              const badge =
+                item.impact === 'POSITIVE'
+                  ? {
+                      label: isAr ? 'إيجابي 🟢' : 'Positive 🟢',
+                      cls: 'bg-[#10B981]/12 border-[#10B981]/35 text-[#34D399]',
+                    }
+                  : item.impact === 'NEGATIVE'
+                    ? {
+                        label: isAr ? 'سلبي 🔴' : 'Negative 🔴',
+                        cls: 'bg-[#EF4444]/12 border-[#EF4444]/35 text-[#FCA5A5]',
+                      }
+                    : {
+                        label: isAr ? 'محايد ⚪' : 'Neutral ⚪',
+                        cls: 'bg-white/8 border-white/15 text-slate-200',
+                      };
+
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate('/news')}
+                  className="mour-tile rounded-xl p-3.5 text-start flex flex-col justify-between gap-2.5 cursor-pointer"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono-num font-semibold text-[#EAB949]">
+                        {item.affectedAssets[0] || 'MARKET'}
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+                    <h3 dir="ltr" className="text-xs font-bold text-[#F8FAFC] line-clamp-2 text-left leading-snug">
+                      {item.title}
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-400 line-clamp-2 leading-relaxed">
+                    {isAr ? item.impactReasonAr : item.impactReasonEn}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
