@@ -18,6 +18,8 @@ import { RiskCalculatorPage } from './pages/RiskCalculatorPage.tsx';
 import { AlertsPage } from './pages/AlertsPage.tsx';
 import { NotificationsPage } from './pages/NotificationsPage.tsx';
 import { PricingPage } from './pages/PricingPage.tsx';
+import { NewsPage } from './pages/NewsPage.tsx';
+import { LearnPage } from './pages/LearnPage.tsx';
 import { ProfilePage } from './pages/AccountPages.tsx';
 import {
   AdminDashboardPage,
@@ -188,6 +190,8 @@ function RouterView() {
   if (path === '/ai/vision') return <ChartVisionPage />;
   if (path === '/signals') return <SignalsPage />;
   if (path === '/watchlist') return <WatchlistPage />;
+  if (path === '/news') return <NewsPage />;
+  if (path === '/learn') return <LearnPage />;
   if (path === '/portfolio') return <PortfolioPage />;
   if (path === '/calculator') return <RiskCalculatorPage />;
   if (path === '/alerts') return <AlertsPage />;
